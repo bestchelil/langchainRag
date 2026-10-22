@@ -8,7 +8,7 @@ from backend.app.config import Settings, get_settings
 
 
 def create_model(
-    temperature: float = 0.7,
+    temperature: float | None = None,
     settings: Settings | None = None,
 ) -> BaseChatModel:
     settings = settings or get_settings()
@@ -17,7 +17,7 @@ def create_model(
         model=settings.deepseek_model,
         api_key=settings.deepseek_api_key,
         base_url=settings.deepseek_base_url,
-        temperature=temperature,
+        temperature=settings.deepseek_temperature if temperature is None else temperature,
     )
 
 
