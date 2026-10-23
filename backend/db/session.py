@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from backend.app.config import get_settings
 
 
+# 惰性创建 engine：@lru_cache 首次调用才读配置、建连接池。
+# 千万别在 import 期建 engine——Celery prefork 会跨进程继承连接导致错误；
+# 任务体里首次调用 get_session_factory()() 时才真正建池，天然安全（对应文档概念七·三）。
 @lru_cache
 def get_engine() -> Engine:
     settings = get_settings()
@@ -15,6 +18,9 @@ def get_engine() -> Engine:
         settings.database_url,
         pool_pre_ping=True,
         pool_recycle=3600,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout,
     )
     if engine.dialect.name == "mysql":
 
@@ -28,7 +34,9 @@ def get_engine() -> Engine:
 
     return engine
 
-#获取 session
+# 进程内缓存 sessionmaker（避免每次请求重建工厂）。
+# worker 进程用它开「独立 session」：get_db 是 yield 依赖、只在请求生命周期内有效，
+# 所以 Celery 任务体里要用 get_session_factory()() 自己开新 session（对应文档概念七·一）。
 @lru_cache
 def get_session_factory() -> sessionmaker[Session]:
     return sessionmaker[Session](bind=get_engine(), expire_on_commit=False)

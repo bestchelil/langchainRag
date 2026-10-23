@@ -13,6 +13,7 @@ class ModelFactoryTest(unittest.TestCase):
         return Settings(
             deepseek_api_key="test-key",
             database_url="sqlite://",
+            jwt_secret_key="test-secret",
             deepseek_temperature=temperature,
         )
 

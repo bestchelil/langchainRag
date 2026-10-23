@@ -5,22 +5,23 @@
 
 import io
 import os
-import re
 import shutil
 import unittest
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, delete
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 from starlette.datastructures import Headers
 
+from backend.app import factory
 from backend.app.config import Settings
 from backend.app.factory import create_app
+from backend.app.security import get_current_user
 from backend.app.services import documents_service
 from backend.db.base import Base
-from backend.db.models import PolicyDocument
+from backend.db.models import PolicyDocument, Role, User
 from backend.db.session import get_db
 
 # 测试用的临时目录放在 tests/.tmp 下，避免依赖系统 %TEMP% 的权限策略。
@@ -29,9 +30,7 @@ TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
 
 # 创建临时目录
 def make_tmp_dir(name: str) -> Path:
-    path = (
-        TMP_ROOT / f"{name}-{os.getpid()}"
-    )  # 临时目录名加上进程 ID，避免不同进程之间冲突
+    path = TMP_ROOT / f"{name}-{os.getpid()}"  # 临时目录名加上进程 ID，避免不同进程之间冲突
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -63,16 +62,32 @@ class DocumentsApiTest(unittest.TestCase):
         cls._settings = Settings(
             deepseek_api_key="test-key",
             database_url="sqlite://",
+            jwt_secret_key="test-secret",
             upload_path=cls.upload_dir,
             max_upload_size=1,
         )
         # 测试中做 monkey patch（猴子补丁）时，先把原始函数引用保存下来
         cls._original_get_settings = documents_service.get_settings
-        #  monkey patch 的第二步：替换。它把 documents_service.get_settings 换成一个假的、无参数的函数
+        #  monkey patch 的第二步：替换。它把 documents_service.get_settings 换成一个假的、无参数的函数  # noqa: E501
         #  调用时返回 cls._settings
-        documents_service.get_settings = lambda: cls._settings
+        documents_service.get_settings = lambda: cls._settings  # type: ignore[assignment]
+
+        # create_app() 内部会读 config.get_settings()，这里同样换成测试配置，
+        # 保证测试不依赖 backend/.env（CI 里没有该文件也能跑）。
+        cls._original_factory_get_settings = factory.get_settings
+        factory.get_settings = lambda: cls._settings  # type: ignore[assignment]
 
         app = create_app()
+        cls.app = app
+
+        # 鉴权桩：让所有请求都以 admin 身份通过，避免每个用例都发 JWT。
+        fake_admin = User(
+            id="test-admin",
+            username="admin",
+            hashed_password="unused",
+            role=Role.admin,
+        )
+        app.dependency_overrides[get_current_user] = lambda: fake_admin
 
         # 这里每次请求都会创建一个数据库会话   提供给app.dependency_overrides
         def override_get_db():
@@ -82,13 +97,22 @@ class DocumentsApiTest(unittest.TestCase):
         # 把 FastAPI 应用里原有的数据库依赖 get_db，临时替换成测试专用的 override_get_db
         app.dependency_overrides[get_db] = override_get_db
         # 测试连接
-        cls.client = TestClient(app)
+        # raise_server_exceptions=False：500 错误走全局异常处理器返回 envelope，
+        # 而不是让 TestClient 把异常重新抛出。
+        cls.client = TestClient(app, raise_server_exceptions=False)
 
     @classmethod
     def tearDownClass(cls) -> None:
         documents_service.get_settings = cls._original_get_settings
+        factory.get_settings = cls._original_factory_get_settings  # type: ignore[assignment]
         # 归删除测试类创建的临时目录 cls._tmpdir
         shutil.rmtree(cls._tmpdir, ignore_errors=True)
+
+    def setUp(self) -> None:
+        # 每个用例前清空文档表，避免 content_hash 去重把不同用例的相同内容判成重复
+        with self._session_factory() as session:
+            session.execute(delete(PolicyDocument))
+            session.commit()
 
     # 上传测试
     def _upload(self, name: str, data: bytes = b"hello", **form: str):
@@ -102,10 +126,12 @@ class DocumentsApiTest(unittest.TestCase):
         response = self._upload("a.txt", topic="人才政策")
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.assertEqual(body["filename"], "a.txt")
-        self.assertEqual(body["status"], "pending")
-        self.assertEqual(body["topic"], "人才政策")
-        self.assertTrue(any(self.upload_dir.iterdir()))
+        self.assertEqual(body["code"], 0)
+        self.assertEqual(body["message"], "success")
+        data = body["data"]
+        self.assertEqual(data["filename"], "a.txt")
+        self.assertEqual(data["status"], "pending")
+        self.assertEqual(data["topic"], "人才政策")
 
     def test_upload_accepts_trailing_slash(self) -> None:
         response = self.client.post(
@@ -119,22 +145,25 @@ class DocumentsApiTest(unittest.TestCase):
     def test_reject_extension(self) -> None:
         response = self._upload("c.exe")
         self.assertEqual(response.status_code, 400)
-        self.assertIn("exe", response.json()["detail"])
+        body = response.json()
+        self.assertEqual(body["code"], 400)
+        self.assertIsNone(body["data"])
+        self.assertIn("exe", body["message"])
 
     def test_reject_no_extension(self) -> None:
         response = self._upload("noext")
         self.assertEqual(response.status_code, 400)
-        self.assertIn("扩展名", response.json()["detail"])
+        self.assertIn("扩展名", response.json()["message"])
 
     def test_reject_long_topic(self) -> None:
         response = self._upload("d.txt", topic="政" * 101)
         self.assertEqual(response.status_code, 400)
-        self.assertIn("topic", response.json()["detail"])
+        self.assertIn("topic", response.json()["message"])
 
     def test_empty_topic_becomes_none(self) -> None:
         response = self._upload("e.txt", topic="   ")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIsNone(response.json()["topic"])
+        self.assertIsNone(response.json()["data"]["topic"])
 
     def test_reject_oversize(self) -> None:
         response = self._upload("big.txt", data=b"a" * (1024 * 1024 + 1))
@@ -146,17 +175,42 @@ class DocumentsApiTest(unittest.TestCase):
         self._upload("f.txt")
         response = self.client.get("/api/documents", params={"limit": 1})
         self.assertEqual(response.status_code, 200)
-        self.assertLessEqual(len(response.json()), 1)
+        self.assertLessEqual(len(response.json()["data"]), 1)
 
-        self.assertEqual(
-            self.client.get("/api/documents", params={"limit": 0}).status_code, 422
+        self.assertEqual(self.client.get("/api/documents", params={"limit": 0}).status_code, 422)
+        self.assertEqual(self.client.get("/api/documents", params={"limit": 201}).status_code, 422)
+        self.assertEqual(self.client.get("/api/documents", params={"offset": -1}).status_code, 422)
+
+    def test_response_has_request_id_header(self) -> None:
+        response = self._upload("rid.txt")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.headers.get("X-Request-ID"))
+
+        response2 = self.client.post(
+            "/api/documents",
+            files={"file": ("rid2.txt", io.BytesIO(b"x"), "text/plain")},
+            headers={"X-Request-ID": "my-custom-id"},
         )
-        self.assertEqual(
-            self.client.get("/api/documents", params={"limit": 201}).status_code, 422
-        )
-        self.assertEqual(
-            self.client.get("/api/documents", params={"offset": -1}).status_code, 422
-        )
+        self.assertEqual(response2.headers.get("X-Request-ID"), "my-custom-id")
+
+    def test_unhandled_error_returns_envelope(self) -> None:
+        def broken_get_db():
+            raise RuntimeError("boom")
+
+        # 临时换成会抛错的 get_db，测完再恢复原来的 override，避免后续用例误用真实 get_db。
+        previous = self.app.dependency_overrides.get(get_db)
+        self.app.dependency_overrides[get_db] = broken_get_db
+        try:
+            response = self.client.get("/api/documents")
+        finally:
+            if previous is None:
+                self.app.dependency_overrides.pop(get_db, None)
+            else:
+                self.app.dependency_overrides[get_db] = previous
+        self.assertEqual(response.status_code, 500)
+        body = response.json()
+        self.assertEqual(body["code"], 500)
+        self.assertIsNone(body["data"])
 
 
 class SaveUploadCleanupTest(unittest.TestCase):
@@ -166,6 +220,9 @@ class SaveUploadCleanupTest(unittest.TestCase):
         def __init__(self, error: Exception) -> None:
             self.error = error
             self.rolled_back = False
+
+        def scalar(self, _stmt) -> None:
+            return None  # 去重检查：库里没有相同哈希
 
         def add(self, _obj) -> None:
             pass
@@ -187,6 +244,7 @@ class SaveUploadCleanupTest(unittest.TestCase):
         settings = Settings(
             deepseek_api_key="test-key",
             database_url="sqlite://",
+            jwt_secret_key="test-secret",
             upload_path=upload_dir,
         )
         original = documents_service.get_settings

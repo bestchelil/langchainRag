@@ -8,3 +8,6 @@ __pycache__/
 .pyright/
 backend/data/upload/
 tests/.tmp/
+.coverage
+htmlcov/
+.ruff_cache/

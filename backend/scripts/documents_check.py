@@ -40,24 +40,6 @@ def check_database_rows() -> None:
         print((row.filename, row.topic, row.status.value, row.chunk_count))
 
 
-def get_route_path() -> str | None:
-    """输出应用注册的全部路径。
-
-    FastAPI 会把 include_router 的结果保留为延迟展开的路由对象，
-    直接遍历 app.routes 拿不到子路由的 path；OpenAPI 的 paths 才是稳定来源。
-    """
-    from main import app
-
-    api_prefix = get_settings().api_prefix.rstrip("/")
-    all_paths = sorted(app.openapi()["paths"])
-    api_paths = [path for path in all_paths if path.startswith(f"{api_prefix}/")]
-
-    print("全部路径:")
-    print(all_paths)
-    print(f"{api_prefix} 前缀路径:")
-    print(api_paths or "当前尚未注册 API 路由")
-
-
 def check_routes() -> None:
     """输出应用全部路由，并单独列出配置 API 前缀下的路由。"""
     # main.py 位于项目根目录；导入 app 不会启动 uvicorn，因为启动逻辑受 __main__ 保护。

@@ -3,11 +3,8 @@
 从项目根目录运行：python -m backend.scripts.db_check
 """
 
-from httpx2 import get
 from sqlalchemy import inspect, text
-from sqlalchemy.util.deprecations import _warn_with_version
 
-from backend.db.base import Base
 from backend.db.models import PolicyDocument
 from backend.db.session import get_engine, get_session_factory
 
@@ -21,7 +18,6 @@ def check_connection() -> None:
 
 def check_table() -> None:
     engine = get_engine()
-    Base.metadata.create_all(bind=engine)
     tables = inspect(engine).get_table_names()
     # assert 表示断言 用来在运行时做一次校验
     assert PolicyDocument.__tablename__ in tables, tables

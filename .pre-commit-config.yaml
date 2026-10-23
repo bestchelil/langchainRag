@@ -1,0 +1,9 @@
+#re-commit 配置文件（通常放在项目根目录的 .pre-commit-config.yaml 中），
+#用于在 git commit 时自动执行代码检查与修复。
+
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.2
+    hooks:
+      - id: ruff
+        args: [ --fix ]
