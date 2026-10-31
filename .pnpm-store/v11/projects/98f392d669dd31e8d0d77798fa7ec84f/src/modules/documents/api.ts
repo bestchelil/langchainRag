@@ -1,0 +1,63 @@
+import type { DocumentOut } from "@/shared/types/api";
+import { ApiError, request } from "@/shared/http/client";
+
+export interface DocumentListParams {
+  limit?: number;
+  offset?: number;
+}
+
+export async function listDocuments(
+  params: DocumentListParams = {},
+): Promise<{ items: DocumentOut[]; total: number }> {
+  const search = new URLSearchParams();
+  if (params.limit != null) search.set("limit", String(params.limit));
+  if (params.offset != null) search.set("offset", String(params.offset));
+  const qs = search.toString();
+  const res = await request<DocumentOut[]>(`/documents${qs ? `?${qs}` : ""}`);
+  return { items: res.data ?? [], total: res.data?.length ?? 0 };
+}
+
+export interface UploadPayload {
+  file: File;
+  topic?: string;
+  effectiveDate?: string;
+}
+
+export async function uploadDocument(
+  payload: UploadPayload,
+): Promise<DocumentOut> {
+  const form = new FormData();
+  form.set("file", payload.file);
+  if (payload.topic) form.set("topic", payload.topic);
+  if (payload.effectiveDate) form.set("effective_date", payload.effectiveDate);
+  const res = await request<DocumentOut>("/documents", {
+    method: "POST",
+    body: form,
+  });
+  if (!res.data) {
+    throw new ApiError(500, "上传响应缺少文档数据");
+  }
+  return res.data;
+}
+
+export async function deleteDocument(id: string): Promise<DocumentOut> {
+  const res = await request<DocumentOut>(
+    `/documents/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+  if (!res.data) {
+    throw new ApiError(500, "删除响应缺少文档数据");
+  }
+  return res.data;
+}
+
+/** 查询单个文档状态（上传后前端轮询 ready/failed 用，对应后端 GET /documents/{id}）。 */
+export async function getDocument(id: string): Promise<DocumentOut> {
+  const res = await request<DocumentOut>(
+    `/documents/${encodeURIComponent(id)}`,
+  );
+  if (!res.data) {
+    throw new ApiError(500, "获取文档失败");
+  }
+  return res.data;
+}
