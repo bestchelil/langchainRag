@@ -11,3 +11,9 @@ tests/.tmp/
 .coverage
 htmlcov/
 .ruff_cache/
+
+# 前端与包管理器产物：保留源码和 lockfile，不提交依赖/构建/缓存。
+node_modules/
+frontend/dist/
+.npm-cache/
+.pnpm-store/

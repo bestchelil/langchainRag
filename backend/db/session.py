@@ -34,6 +34,7 @@ def get_engine() -> Engine:
 
     return engine
 
+
 # 进程内缓存 sessionmaker（避免每次请求重建工厂）。
 # worker 进程用它开「独立 session」：get_db 是 yield 依赖、只在请求生命周期内有效，
 # 所以 Celery 任务体里要用 get_session_factory()() 自己开新 session（对应文档概念七·一）。
@@ -44,5 +45,6 @@ def get_session_factory() -> sessionmaker[Session]:
 
 def get_db() -> Generator[Session, None, None]:
     """为每个请求提供独立数据库会话。"""
+    # 第一个括号获取 Session 工厂，第二个括号通过工厂创建 Session 实例。
     with get_session_factory()() as session:
         yield session

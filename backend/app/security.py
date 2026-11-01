@@ -43,16 +43,20 @@ def create_access_token(username: str, role: str) -> str:
     其他角色按 settings.jwt_expire_minutes 过期。
     """
     settings = get_settings()
+    # 装载负载
     payload: dict = {"sub": username, "role": role}
+    # 如果不是管理员，则装载过期时间
     if role != Role.admin.value:
+        # 计算过期时间
         expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
         payload["exp"] = expire
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
+# JWT 的校验 + RBAC 链路
 def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
-    session: Annotated[Session, Depends(get_db)],
+    token: Annotated[str, Depends(oauth2_scheme)],  # ← 从 Authorization: Bearer 提取
+    session: Annotated[Session, Depends(get_db)],  # ← 嵌套 DB 依赖
 ) -> User:
     """解析 Bearer token 并加载对应用户；无效/过期/禁用一律 401。"""
     settings = get_settings()
@@ -62,14 +66,15 @@ def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(
-            token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
-        )
+        # algorithms->算法签名    jwt.decode ->dict[str, Any]
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
     except jwt.PyJWTError:
         raise credentials_exc from None
+    # 这里的get就是对dict的get方法，返回key对应的value，如果key不存在则返回None
     username = payload.get("sub")
     if not username:
         raise credentials_exc
+    # scalar->Any   执行statement（标量（SQL语句））
     user = session.scalar(select(User).where(User.username == username))
     if user is None or user.disabled:
         raise credentials_exc
@@ -78,15 +83,12 @@ def get_current_user(
 
 def require_role(*allowed: Role):
     """RBAC 依赖工厂：返回一个校验当前用户角色的依赖。
-
     用法：Depends(require_role(Role.admin, Role.uploader))
     """
 
     def checker(current_user: Annotated[User, Depends(get_current_user)]) -> User:
         if current_user.role not in allowed:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN, detail="权限不足"
-            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="权限不足")
         return current_user
 
     return checker

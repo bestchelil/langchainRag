@@ -65,8 +65,8 @@ class Settings(BaseSettings):
 
     # —— 安全（阶段 1）——
     jwt_secret_key: str  # 必填：JWT 签名密钥，生产从 KMS/密钥平台注入
-    jwt_algorithm: str = "HS256"
-    jwt_expire_minutes: int = 30
+    jwt_algorithm: str = "HS256"  # 签名算法
+    jwt_expire_minutes: int = 30  # 过期时间（分钟）
     cors_origins: list[str] = []  # CORS 白名单，.env 里写 JSON 数组
 
     model_config = SettingsConfigDict(
