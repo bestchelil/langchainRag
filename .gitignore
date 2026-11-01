@@ -17,3 +17,9 @@ node_modules/
 frontend/dist/
 .npm-cache/
 .pnpm-store/
+
+.npm/
+**/.npm-cache/
+
+dist/
+build/
