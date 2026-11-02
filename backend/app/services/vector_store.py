@@ -45,9 +45,10 @@ def ensure_collection(client: MilvusClient, settings: Settings) -> None:
     client.create_collection(collection_name=name, schema=schema, index_params=index_params)
 
 
-def delete_document_vectors(client: MilvusClient, collection: str, document_id: str) -> None:
+def delete_document_vectors(client: MilvusClient, collection: str, document_id: str) -> int:
     """删除某文档的全部向量（重处理前 / 软删除时）。"""
-    client.delete(collection_name=collection, filter=f'document_id == "{document_id}"')
+    res = client.delete(collection_name=collection, filter=f'document_id == "{document_id}"')
+    return int(res.get("delete_count", 0)) if isinstance(res, dict) else 0
 
 
 def index_document(

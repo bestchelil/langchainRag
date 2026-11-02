@@ -27,16 +27,14 @@ from backend.app.services.documents_service import (
     save_upload,
     soft_delete,
 )
-from backend.app.services.pipeline import ingest_document_task  # ← 新增
 from backend.app.services.processor import ProcessError, process_document_by_id
 from backend.app.services.vector_store import VectorIndexError, index_document_by_id
 from backend.db.models import (
     DocumentChunk,
-    DocumentStatus,
     PolicyDocument,
     Role,
     User,
-)  # ← 加 DocumentStatus
+)
 from backend.db.session import get_db
 
 logger = logging.getLogger(__name__)  # ← 新增
@@ -135,17 +133,7 @@ def delete_document(
         request=request,
     )
 
-    # 异步入库：投递到 Celery。broker 不可用时不能静默留在 pending，
-    # 置 failed + 写可读的 error_message，用户可用 /process 或批量脚本兜底。
-
-    try:
-        ingest_document_task.delay(document.id)
-    except Exception as exc:
-        logger.exception("入库任务投递失败 document_id=%s", document.id)
-        document.status = DocumentStatus.failed
-        document.error_message = "任务队列不可用，请稍后通过 /process 或批量脚本重试"
-        session.commit()
-        session.refresh(document)
+    # 删除是同步操作（分块/Milvus/磁盘清理都在 soft_delete 内完成），无需投递异步任务。
 
     return ApiResponse(data=DocumentOut.model_validate(document))
 
