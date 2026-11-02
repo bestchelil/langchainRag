@@ -40,6 +40,21 @@ export async function uploadDocument(
   return res.data;
 }
 
+export interface PurgeDeletedResult {
+  deleted_count: number;
+}
+
+/** 管理员手动物理清除全部已软删除文档（不受定时任务保留期限制）。 */
+export async function purgeDeletedDocuments(): Promise<PurgeDeletedResult> {
+  const res = await request<PurgeDeletedResult>("/documents/purge-deleted", {
+    method: "POST",
+  });
+  if (!res.data) {
+    throw new ApiError(500, "清除响应缺少结果数据");
+  }
+  return res.data;
+}
+
 export async function deleteDocument(id: string): Promise<DocumentOut> {
   const res = await request<DocumentOut>(
     `/documents/${encodeURIComponent(id)}`,

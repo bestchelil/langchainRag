@@ -28,6 +28,7 @@ from backend.app.services.documents_service import (
     soft_delete,
 )
 from backend.app.services.processor import ProcessError, process_document_by_id
+from backend.app.services.purge_service import PurgeError, purge_deleted_documents
 from backend.app.services.vector_store import VectorIndexError, index_document_by_id
 from backend.db.models import (
     DocumentChunk,
@@ -94,6 +95,27 @@ def list_documents(
     )
     docs = list(session.scalars(statement).all())
     return ApiResponse(data=[DocumentOut.model_validate(d) for d in docs])
+
+
+@router.post("/purge-deleted", response_model=ApiResponse[dict[str, int]])
+@limiter.limit("5/minute")
+def purge_deleted_endpoint(
+    request: Request,
+    session: Session = Depends(get_db),
+    current_user: User = Depends(require_role(Role.admin)),
+):
+    """Admin-confirmed manual purge: all tombstones, regardless of age."""
+    try:
+        deleted_count = purge_deleted_documents(
+            session,
+            retain_days=None,
+            actor=current_user,
+            ip=request.client.host if request.client else None,
+        )
+    except PurgeError as exc:
+        logger.exception("手动清扫失败：%s", exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return ApiResponse(data={"deleted_count": deleted_count})
 
 
 @router.get("/{document_id}", response_model=ApiResponse[DocumentOut])

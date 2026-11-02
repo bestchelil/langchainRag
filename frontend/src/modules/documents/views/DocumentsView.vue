@@ -6,6 +6,7 @@ import {
   deleteDocument,
   getDocument,
   listDocuments,
+  purgeDeletedDocuments,
   uploadDocument,
 } from "@/modules/documents/api";
 import { useAuthStore } from "@/modules/auth/store";
@@ -207,6 +208,34 @@ async function onConfirmDelete() {
   }
 }
 
+// ===== 物理清除已删除文档 =====
+const purgeOpen = ref(false);
+const purging = ref(false);
+const purgeConfirmText = ref("");
+const canConfirmPurge = computed(() => purgeConfirmText.value.trim() === "清除");
+
+function closePurge() {
+  if (purging.value) return;
+  purgeOpen.value = false;
+  purgeConfirmText.value = "";
+}
+
+async function onConfirmPurge() {
+  if (!auth.canDelete || purging.value || !canConfirmPurge.value) return;
+  purging.value = true;
+  try {
+    const { deleted_count } = await purgeDeletedDocuments();
+    toast.success(deleted_count ? `已彻底清除 ${deleted_count} 份已删除文档` : "没有需要清除的已删除文档");
+    purgeOpen.value = false;
+    purgeConfirmText.value = "";
+    void load(true);
+  } catch (err) {
+    toast.error(err instanceof ApiError ? err.message : "清除失败，请稍后重试");
+  } finally {
+    purging.value = false;
+  }
+}
+
 // ===== 展示辅助 =====
 function formatSize(contentType: string): string {
   const map: Record<string, string> = {
@@ -237,18 +266,28 @@ function formatDate(value: string): string {
         <h1 id="doc-title" class="page-title">文档管理</h1>
         <p class="page-sub">共 {{ documents.length }} 份政策文档{{ hasMore ? "+" : "" }}</p>
       </div>
-      <button
-        v-if="auth.canUpload"
-        class="btn btn-primary"
-        type="button"
-        @click="openUpload"
-      >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 5v14M5 12h14" />
-        </svg>
-        上传文档
-      </button>
+      <div class="page-actions">
+        <button
+          v-if="auth.canDelete"
+          class="btn btn-ghost purge-trigger"
+          type="button"
+          @click="purgeOpen = true"
+        >
+          清除已删除文档
+        </button>
+        <button
+          v-if="auth.canUpload"
+          class="btn btn-primary"
+          type="button"
+          @click="openUpload"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          上传文档
+        </button>
+      </div>
     </div>
 
     <!-- 加载错误 -->
@@ -373,6 +412,27 @@ function formatDate(value: string): string {
           </button>
         </div>
     </AppModal>
+
+    <!-- 手动清除墓碑行：只对管理员可见，需输入确认词 -->
+    <AppModal :open="purgeOpen" title="彻底清除已删除文档" max-width="440px" @close="closePurge">
+      <p class="del-text">
+        将立即物理清除所有已删除文档在 MySQL 中的记录，并再次清理关联分块、Milvus 向量和文件。
+        <strong>不受定时清扫的保留期限制，操作不可撤销；不会影响未删除文档。</strong>
+      </p>
+      <div class="field purge-field">
+        <label class="field-label" for="purge-confirm">请输入「清除」以确认</label>
+        <input id="purge-confirm" v-model="purgeConfirmText" class="field-input" type="text"
+          autocomplete="off" :disabled="purging" />
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" type="button" :disabled="purging" @click="closePurge">取消</button>
+        <button class="btn btn-danger" type="button" :disabled="purging || !canConfirmPurge"
+          @click="onConfirmPurge">
+          <span v-if="purging" class="spinner" aria-hidden="true"></span>
+          {{ purging ? "清除中…" : "彻底清除" }}
+        </button>
+      </div>
+    </AppModal>
   </section>
 </template>
 
@@ -384,6 +444,21 @@ function formatDate(value: string): string {
   gap: 16px;
   margin-bottom: 20px;
   flex-wrap: wrap;
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.purge-trigger {
+  color: var(--danger);
+}
+
+.purge-trigger:hover {
+  background: var(--surface-muted);
 }
 
 .page-title {
@@ -513,6 +588,10 @@ function formatDate(value: string): string {
 
 .del-text {
   color: var(--text-secondary);
+}
+
+.purge-field {
+  margin-top: 16px;
 }
 
 /* 上传表单 */
