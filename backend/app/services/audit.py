@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from backend.db.models import AuditLog, User
 
 
+# 审计日志记录
 def record_audit(
     session: Session,
     user: User,

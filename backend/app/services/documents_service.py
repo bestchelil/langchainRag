@@ -1,6 +1,7 @@
 """文档保存与删除：流式落盘、大小/类型校验、软删除。"""
 
 import hashlib
+import logging
 import zipfile
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -17,6 +18,8 @@ ALLOW_EXTENSIONS = {"txt", "pdf", "doc", "docx"}
 MAX_TOPIC_LENGTH = 100
 CHUNK_SIZE = 1024 * 1024  # 流式落盘时每次读写的字节数（1MB）
 MAX_FILENAME_LENGTH = 255
+
+logger = logging.getLogger(__name__)
 
 _MAGIC = {
     "pdf": b"%PDF-",
@@ -152,16 +155,20 @@ def save_upload(
 
 
 def soft_delete(session: Session, document_id: str) -> PolicyDocument:
-    """软删除：写入 deleted_at、清理分块、清理 Milvus 向量、清理落盘文件。"""
+    """软删除：写 deleted_at、释放 content_hash、清分块、清 Milvus 向量、清落盘文件。"""
     document = session.get(PolicyDocument, document_id)
-    if document is None or document.deleted_at is not None:
+    if document is None:
         raise DocumentNotFound(f"文档 {document_id} 不存在")
+    if document.deleted_at is not None:
+        return document  # 已删除 → 幂等返回，接口仍是 200（重复删除/网络重试场景）
     document.deleted_at = datetime.now(UTC)
+    # 释放唯一索引：删除后同一份文件可以重新上传（新行会用回真实 hash）
+    document.content_hash = f"deleted:{document.id}"
     # 1) 清分块表
     session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document_id))
     session.commit()
 
-    # 2) 清 Milvus 向量（best-effort：Milvus 未启动/不可用时不阻断删除）
+    # 2) 清 Milvus 向量（best-effort：Milvus 未启动/不可用时不阻断删除，但必须留痕）
     from backend.app.services import vector_store
 
     try:
@@ -172,8 +179,11 @@ def soft_delete(session: Session, document_id: str) -> PolicyDocument:
             document_id,
         )
     except Exception:
-        pass  # 向量清理失败不阻断软删除
-
+        logger.exception(
+            "Milvus 向量清理失败，存在残留风险 document_id=%s collection=%s",
+            document_id,
+            get_settings().milvus_collection,
+        )
     # 3) 清理落盘文件（失败不阻断删除）
     Path(document.stored_path).unlink(missing_ok=True)
     return document
