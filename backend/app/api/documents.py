@@ -2,6 +2,7 @@
 
 import logging
 from datetime import date
+from pathlib import Path
 
 from fastapi import (
     APIRouter,
@@ -17,7 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.rate_limit import limiter
-from backend.app.schema import ApiResponse, ChunkOut, DocumentOut
+from backend.app.schema import (
+    ApiResponse,
+    BatchUploadResponse,
+    ChunkOut,
+    DocumentOut,
+    UploadItemResult,
+)
 from backend.app.security import require_role
 from backend.app.services.audit import record_audit
 from backend.app.services.documents_service import (
@@ -27,11 +34,13 @@ from backend.app.services.documents_service import (
     save_upload,
     soft_delete,
 )
+from backend.app.services.pipeline import ingest_document_task
 from backend.app.services.processor import ProcessError, process_document_by_id
 from backend.app.services.purge_service import PurgeError, purge_deleted_documents
 from backend.app.services.vector_store import VectorIndexError, index_document_by_id
 from backend.db.models import (
     DocumentChunk,
+    DocumentStatus,
     PolicyDocument,
     Role,
     User,
@@ -39,6 +48,15 @@ from backend.db.models import (
 from backend.db.session import get_db
 
 logger = logging.getLogger(__name__)  # ← 新增
+
+MAX_BATCH_FILES = 20  # 单次批量上传最多文件数
+
+
+def _display_name(file: UploadFile) -> str:
+    """去掉上传文件名的路径部分，作为结果里的展示名。"""
+    raw = (file.filename or "").strip()
+    return Path(raw).name if raw else "（未命名文件）"
+
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -65,6 +83,7 @@ def upload_document(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # 提交审计日志
     record_audit(
         session,
         user=current_user,
@@ -74,7 +93,116 @@ def upload_document(
         detail=document.filename,
         request=request,
     )
+
+    # save_upload 已提交文档，record_audit 也已提交：worker 收到 id 后能查到 DB 行。
+    try:
+        ingest_document_task.delay(document.id)
+    except Exception:
+        logger.exception("入库任务投递失败 document_id=%s", document.id)
+        session.rollback()
+        document.status = DocumentStatus.failed
+        document.error_message = (
+            "任务队列投递失败：文档已保存，请稍后通过 /process 或按文档 ID 使用批量脚本重试"
+        )
+        session.commit()
+        session.refresh(document)
+
     return ApiResponse(data=DocumentOut.model_validate(document))
+
+
+def _save_and_dispatch_one(
+    session: Session,
+    file: UploadFile,
+    topic: str | None,
+    effective_date: date | None,
+    request: Request,
+    current_user: User,
+) -> UploadItemResult:
+    """保存并投递单个文件；任何异常都收敛为逐文件结果，不中断批量。"""
+    filename = _display_name(file)
+    try:
+        document = save_upload(session, file, topic, effective_date)
+    except DuplicateFile as exc:
+        return UploadItemResult(
+            filename=filename,
+            status="duplicate",
+            error=f"文件内容重复，已存在相同文档（id={exc}）",
+        )
+
+    except UploadTooLarge as exc:
+        return UploadItemResult(filename=filename, status="failed", error=str(exc))
+    except ValueError as exc:
+        return UploadItemResult(filename=filename, status="failed", error=str(exc))
+    # 提交日志
+    record_audit(
+        session,
+        user=current_user,
+        action="upload",
+        resource_type="policy_document",
+        resource_id=document.id,
+        detail=document.filename,
+        request=request,
+    )
+
+    # 复用与单文件上传完全一致的入队逻辑：投递失败置 failed，不抛异常。
+    try:
+        ingest_document_task.delay(document.id)
+    except Exception:
+        logger.exception("入库任务投递失败 document_id=%s", document.id)
+        session.rollback()
+        document.status = DocumentStatus.failed
+        document.error_message = (
+            "任务队列投递失败：文档已保存，请稍后通过 /process 或按文档 ID 使用批量脚本重试"
+        )
+        session.commit()
+        session.refresh(document)
+
+    queued_ok = document.status == DocumentStatus.pending
+    return UploadItemResult(
+        filename=document.filename,
+        status="success" if queued_ok else "failed",
+        document=DocumentOut.model_validate(document),
+        error=None if queued_ok else document.error_message,
+    )
+
+
+@router.post("/batch", response_model=ApiResponse[BatchUploadResponse])
+@limiter.limit("3/minute")  # 批量上传：每分钟 3 次（一次请求可含多份文件）
+def upload_documents_batch(
+    request: Request,
+    files: list[UploadFile] = File(...),
+    topic: str | None = Form(default=None),
+    effective_date: date | None = Form(default=None),
+    session: Session = Depends(get_db),
+    current_user: User = Depends(require_role(Role.admin, Role.uploader)),
+):
+    """批量上传：一次请求多份文件，逐份独立校验/落库/入队，互不影响。"""
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"一次最多上传 {MAX_BATCH_FILES} 份文件，本次收到 {len(files)} 份",
+        )
+
+    results: list[UploadItemResult] = []
+    succeeded = 0
+    failed = 0
+    for file in files:
+        # 开始尝试投递单个文件
+        item = _save_and_dispatch_one(session, file, topic, effective_date, request, current_user)
+        results.append(item)
+        if item.status == "success":
+            succeeded += 1
+        else:
+            failed += 1
+
+    return ApiResponse(
+        data=BatchUploadResponse(
+            total=len(files),
+            succeeded=succeeded,
+            failed=failed,
+            results=results,
+        )
+    )
 
 
 @router.get("", response_model=ApiResponse[list[DocumentOut]])

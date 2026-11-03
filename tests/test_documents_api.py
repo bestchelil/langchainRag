@@ -8,6 +8,7 @@ import os
 import shutil
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, delete
@@ -77,6 +78,11 @@ class DocumentsApiTest(unittest.TestCase):
         cls._original_factory_get_settings = factory.get_settings
         factory.get_settings = lambda: cls._settings  # type: ignore[assignment]
 
+        # patch 必须指向实际使用 .delay 的 documents 模块，而不是 pipeline 模块。
+        # create=True 让“先写测试”阶段也能运行：当前 documents 尚未导入该任务。
+        cls._task_patcher = patch("backend.app.api.documents.ingest_document_task", create=True)
+        cls.mock_ingest_task = cls._task_patcher.start()
+
         app = create_app()
         cls.app = app
 
@@ -103,16 +109,24 @@ class DocumentsApiTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        cls._task_patcher.stop()
         documents_service.get_settings = cls._original_get_settings
         factory.get_settings = cls._original_factory_get_settings  # type: ignore[assignment]
         # 归删除测试类创建的临时目录 cls._tmpdir
         shutil.rmtree(cls._tmpdir, ignore_errors=True)
 
     def setUp(self) -> None:
+        # 同一 TestClient 地址共享限流器计数；逐例复位，防止多次上传误报 429。
+        from backend.app.rate_limit import limiter
+
+        limiter.reset()
         # 每个用例前清空文档表，避免 content_hash 去重把不同用例的相同内容判成重复
         with self._session_factory() as session:
             session.execute(delete(PolicyDocument))
             session.commit()
+
+        # 避免其它测试的调用次数 / 模拟异常影响当前用例。
+        self.mock_ingest_task.reset_mock(side_effect=True)
 
     # 上传测试
     def _upload(self, name: str, data: bytes = b"hello", **form: str):
@@ -132,6 +146,44 @@ class DocumentsApiTest(unittest.TestCase):
         self.assertEqual(data["filename"], "a.txt")
         self.assertEqual(data["status"], "pending")
         self.assertEqual(data["topic"], "人才政策")
+
+    def test_upload_dispatches_exactly_once(self) -> None:
+        response = self._upload("queued.txt", data=b"fresh-document")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["status"], "pending")
+        self.mock_ingest_task.delay.assert_called_once_with(data["id"])
+        with self._session_factory() as session:
+            saved = session.get(PolicyDocument, data["id"])
+            self.assertIsNotNone(saved)
+            self.assertIsNone(saved.deleted_at)
+
+    def test_invalid_upload_does_not_dispatch(self) -> None:
+        response = self._upload("blocked.exe", data=b"binary")
+        self.assertEqual(response.status_code, 400, response.text)
+        self.mock_ingest_task.delay.assert_not_called()
+
+    def test_duplicate_upload_does_not_dispatch_twice(self) -> None:
+        first = self._upload("first.txt", data=b"same-upload-bytes")
+        self.assertEqual(first.status_code, 200, first.text)
+        first_id = first.json()["data"]["id"]
+        second = self._upload("again.txt", data=b"same-upload-bytes")
+        self.assertEqual(second.status_code, 409, second.text)
+        self.mock_ingest_task.delay.assert_called_once_with(first_id)
+
+    def test_broker_failure_marks_saved_document_failed(self) -> None:
+        self.mock_ingest_task.delay.side_effect = ConnectionError("broker down")
+        response = self._upload("broker-fail.txt", data=b"new-bytes-for-broker")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()["data"]
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("任务队列投递失败", data["error_message"])
+        self.mock_ingest_task.delay.assert_called_once_with(data["id"])
+        with self._session_factory() as session:
+            saved = session.get(PolicyDocument, data["id"])
+            self.assertIsNotNone(saved)
+            self.assertEqual(saved.status.value, "failed")
+            self.assertIsNone(saved.deleted_at)
 
     def test_upload_accepts_trailing_slash(self) -> None:
         response = self.client.post(

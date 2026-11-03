@@ -1,4 +1,4 @@
-import type { DocumentOut } from "@/shared/types/api";
+import type { BatchUploadResponse, DocumentOut } from "@/shared/types/api";
 import { ApiError, request } from "@/shared/http/client";
 
 export interface DocumentListParams {
@@ -73,6 +73,33 @@ export async function getDocument(id: string): Promise<DocumentOut> {
   );
   if (!res.data) {
     throw new ApiError(500, "获取文档失败");
+  }
+  return res.data;
+}
+
+export interface BatchUploadOptions {
+  topic?: string;
+  effectiveDate?: string;
+}
+
+/** 一次上传多份文档：字段名固定为 files，对每份文件 append 一次。 */
+export async function uploadDocumentsBatch(
+  files: File[],
+  options: BatchUploadOptions = {},
+): Promise<BatchUploadResponse> {
+  const form = new FormData();
+  // 关键：字段名必须是 files，且对每份文件 append 一次（后端 list[UploadFile] 靠重复字段名识别）
+  for (const file of files) {
+    form.append("files", file);
+  }
+  if (options.topic) form.set("topic", options.topic);
+  if (options.effectiveDate) form.set("effective_date", options.effectiveDate);
+  const res = await request<BatchUploadResponse>("/documents/batch", {
+    method: "POST",
+    body: form,
+  });
+  if (!res.data) {
+    throw new ApiError(500, "批量上传响应缺少结果数据");
   }
   return res.data;
 }

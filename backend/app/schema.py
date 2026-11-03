@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 # 定义一个泛型类型变量 T
 T = TypeVar("T")
@@ -77,3 +77,55 @@ class TokenOut(APIModel):
 
     access_token: str
     token_type: str = "bearer"
+
+
+class AskRequest(APIModel):
+    """问答请求体：问题 + 召回数量。"""
+
+    question: str = Field(max_length=2000)
+    top_k: int = Field(default=5, ge=1, le=20)
+
+    # 对问题进行预处理：去掉首尾空白；空白问题直接判为非法（422）。
+    @field_validator("question")
+    @classmethod
+    def _strip_and_require_non_empty(cls, value: str) -> str:
+        """去掉首尾空白；空白问题直接判为非法（422）。"""
+        value = value.strip()
+        if not value:
+            raise ValueError("问题不能为空")
+        return value
+
+
+class AskSource(APIModel):
+    """答案引用的单个知识库分块。"""
+
+    document_id: str
+    seq: int
+    content: str
+    score: float
+    filename: str | None = None
+    topic: str | None = None
+
+
+class AskResponse(APIModel):
+    """问答响应：答案 + 引用来源列表。"""
+
+    answer: str
+    sources: list[AskSource]
+    
+class UploadItemResult(APIModel):
+    """批量上传中单个文件的结果（成功 / 内容重复 / 失败）。"""
+
+    filename: str
+    status: Literal["success", "duplicate", "failed"]
+    document: DocumentOut | None = None
+    error: str | None = None
+
+
+class BatchUploadResponse(APIModel):
+    """批量上传响应：逐文件结果 + 汇总计数。"""
+
+    total: int
+    succeeded: int
+    failed: int
+    results: list[UploadItemResult]

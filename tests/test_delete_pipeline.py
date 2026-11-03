@@ -33,10 +33,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app import factory
+from backend.app.api import documents as documents_api
 from backend.app.config import Settings
 from backend.app.factory import create_app
 from backend.app.security import get_current_user
-from backend.app.services import documents_service, pipeline, vector_store
+from backend.app.services import documents_service, vector_store
 from backend.db.base import Base
 from backend.db.models import DocumentChunk, PolicyDocument, Role, User
 from backend.db.session import get_db
@@ -93,18 +94,16 @@ class DeletePipelineTest(unittest.TestCase):
         vector_store.get_milvus_client = _fake_get_milvus_client  # type: ignore[assignment]
         vector_store.delete_document_vectors = _fake_delete_document_vectors  # type: ignore[assignment]
 
-        # ---- Celery 假桩：记录 ingest_document_task 是否被投递（BUG① 验收）----
+        # 上传 API 导入了任务对象；桩必须装在调用它的 documents 模块中。
         cls.task_calls: list[str] = []
 
         class _FakeTask:
             @staticmethod
-            def delay(document_id: str):
+            def delay(document_id: str) -> None:
                 cls.task_calls.append(document_id)
 
-        cls._original_ingest_task = pipeline.ingest_document_task
-        pipeline.ingest_document_task = _FakeTask  # type: ignore[assignment]
-        # 说明：backend.app.api.documents 已不再导入 ingest_document_task（BUG① 从导入层面根除），
-        # 若将来有人把误投代码加回来，此处恢复对 documents_api 的属性桩即可。
+        cls._original_ingest_task = documents_api.ingest_document_task
+        documents_api.ingest_document_task = _FakeTask  # type: ignore[assignment]
 
         app = create_app()
         fake_admin = User(
@@ -132,7 +131,7 @@ class DeletePipelineTest(unittest.TestCase):
         factory.get_settings = cls._original_factory_get_settings  # type: ignore[assignment]
         vector_store.get_milvus_client = cls._original_get_milvus_client
         vector_store.delete_document_vectors = cls._original_delete_vectors
-        pipeline.ingest_document_task = cls._original_ingest_task  # type: ignore[assignment]
+        documents_api.ingest_document_task = cls._original_ingest_task
         shutil.rmtree(cls._tmpdir, ignore_errors=True)
 
     def setUp(self) -> None:
@@ -163,9 +162,7 @@ class DeletePipelineTest(unittest.TestCase):
     def _add_chunks(self, document_id: str, n: int = 2) -> None:
         with self._session_factory() as session:
             for i in range(n):
-                session.add(
-                    DocumentChunk(document_id=document_id, seq=i, content=f"chunk-{i}")
-                )
+                session.add(DocumentChunk(document_id=document_id, seq=i, content=f"chunk-{i}"))
             doc = session.get(PolicyDocument, document_id)
             if doc is not None:
                 doc.chunk_count = n
@@ -198,9 +195,7 @@ class DeletePipelineTest(unittest.TestCase):
             n = len(
                 list(
                     session.scalars(
-                        select(DocumentChunk).where(
-                            DocumentChunk.document_id == doc_id
-                        )
+                        select(DocumentChunk).where(DocumentChunk.document_id == doc_id)
                     )
                 )
             )
@@ -252,11 +247,12 @@ class DeletePipelineTest(unittest.TestCase):
         self.assertEqual(second.status_code, 200, second.text)
 
     def test_8_delete_does_not_dispatch_ingest_task(self) -> None:
-        """BUG① 验收：删除后不投递 ingest_document_task，状态不被改成 failed。"""
+        """上传投递一次，删除不得追加入库任务。"""
         doc_id = self._upload("h.txt").json()["data"]["id"]
+        self.assertEqual(self.task_calls, [doc_id])
         resp = self.client.delete(f"/api/documents/{doc_id}")
         self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(self.task_calls, [])  # 修复前会有一条 document_id
+        self.assertEqual(self.task_calls, [doc_id])
         doc = self._doc(doc_id)
         assert doc is not None
         self.assertNotEqual(doc.status.value, "failed")
@@ -267,9 +263,7 @@ class DeletePipelineTest(unittest.TestCase):
         self.client.delete(f"/api/documents/{doc_id}")
         listed = self.client.get("/api/documents").json()["data"]
         self.assertNotIn(doc_id, [item["id"] for item in listed])
-        self.assertEqual(
-            self.client.get(f"/api/documents/{doc_id}").status_code, 404
-        )
+        self.assertEqual(self.client.get(f"/api/documents/{doc_id}").status_code, 404)
 
     def test_10_delete_missing_returns_404(self) -> None:
         """边界：删除不存在的 id → 404。"""

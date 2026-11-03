@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from backend.app.api import auth, chunks, documents
+from backend.app.api import ask, auth, chunks, documents
 from backend.app.config import get_settings
 from backend.app.core.health import router as health_router
 from backend.app.core.observability import MetricsMiddleware, metrics
@@ -62,4 +62,5 @@ def create_app() -> FastAPI:
     app.include_router(documents.router, prefix=settings.api_prefix)
     app.include_router(auth.router, prefix=settings.api_prefix)
     app.include_router(chunks.router, prefix=settings.api_prefix)
+    app.include_router(ask.router, prefix=settings.api_prefix)
     return app

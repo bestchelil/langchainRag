@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # DeepSeek 大模型
     deepseek_api_key: str
-    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_base_url: str = "http://47.238.252.61:8317/v1"
     deepseek_model: str = "deepseek-v4-flash"
     deepseek_temperature: float = 0.7
     database_url: str

@@ -1,6 +1,6 @@
 # 政务 RAG 系统（langchainRag）
 
-> 面向政务政策文档的知识库问答系统后端。**当前为早期开发阶段**：文档上传与列表查询已经跑通，向量化、入库（Milvus）与检索问答（RAG）链路仍在建设中，尚未对外提供问答接口。
+> 面向政务政策文档的知识库问答系统。文档上传、切片入库（Milvus）、检索问答（RAG）主链路已全部打通，提供 JWT/RBAC 鉴权与 Web 前端（登录 / 文档管理 / 分块看板 / 智能问答）。
 
 ---
 
@@ -8,14 +8,15 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 文档上传 | ✅ 已实现 | 扩展名/大小校验、落盘、写入 MySQL |
-| 文档列表 | ✅ 已实现 | 按创建时间+id 倒序，支持 `limit/offset` 分页（默认 50，上限 200） |
-| DeepSeek 模型接入 | ✅ 已封装 | `model_factory` 已可调用，但尚未挂到任何接口 |
-| 文档切分 / 向量化 | ⏳ 未实现 | `chunk_count`、`status` 目前没有写入方，恒为 `pending` / `0` |
-| Milvus 向量存储 | ⏳ 未接入 | 依赖未引入，接入时再加回 |
-| 检索问答（RAG）接口 | ⏳ 未实现 | 无 `/ask` 或等价端点 |
+| 文档上传与管理 | ✅ 已实现 | 扩展名/大小校验、落盘、写入 MySQL，软删 + 墓碑清扫 + 对账 |
+| 鉴权与权限 | ✅ 已实现 | JWT 登录 + RBAC（`admin` / `uploader` / `viewer`） |
+| 文档切分 | ✅ 已实现 | 中文结构感知切片，写入 `chunk_count`，状态机 `pending → ready/failed` |
+| 向量化与 Milvus | ✅ 已实现 | bge-m3 embedding + Milvus 入库 / 检索 |
+| 检索问答（RAG）接口 | ✅ 已实现 | `POST /api/ask`（检索 + 生成 + 引用来源） |
+| 可观测性 | ✅ 已实现 | health / metrics / 限流 / 审计 / request-id / 优雅停机 |
+| Web 前端 | ✅ 已实现 | 登录 / 文档管理 / 分块看板 / 智能问答（Vue 3） |
 
-> 结论：当前是一个「能上传、能查记录」的后端骨架，检索问答主链路是下一步工作。
+> 结论：RAG 主链路（上传 → 切片 → 向量化入库 → 检索问答）已完整可用，详见 `docs/` 目录下的实施与验收指南。
 
 ---
 
@@ -294,6 +295,43 @@ GET /api/documents
 
 返回 `list[DocumentOut]`，按 `created_at` 倒序、`id` 倒序（同秒数据也有确定顺序），支持分页。
 
+### 9.4 检索问答（RAG）
+
+```
+POST /api/ask
+Content-Type: application/json
+Authorization: Bearer <token>
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `question` | string | ✅ | 用户问题（≤2000 字符） |
+| `top_k` | int | ❌ | 召回分块数，默认 `5`，范围 `1–20` |
+
+返回 `ApiResponse<AskResponse>`：
+
+```json
+{
+  "code": 0,
+  "message": "success",
+  "data": {
+    "answer": "根据《高校毕业生落户实施细则》……",
+    "sources": [
+      {
+        "document_id": "5f2b...",
+        "seq": 3,
+        "content": "……",
+        "score": 0.87,
+        "filename": "落户政策.txt",
+        "topic": "人才政策"
+      }
+    ]
+  }
+}
+```
+
+语义：从 Milvus 召回最相关的 `top_k` 个分块，组装提示词后交由 DeepSeek 生成回答，`sources` 为引用来源（`score` 为余弦相似度，越大越相关）。召回为空仍返回 `200`，模型会说明知识库无相关信息。
+
 ---
 
 ## 10. 测试
@@ -313,16 +351,13 @@ uv run python -m unittest discover -s tests -t . -v
 
 ## 11. 已知问题与待办
 
-功能类缺陷已按 [docs/fix-guide.md](docs/fix-guide.md) 全部落地（尾斜杠、错误语义、413、清理、列长校验、分页、配置归一化、懒加载 engine、时区 UTC 化等）。仍待处理的事项：
+早期功能类与安全类缺陷（零认证、无审计、无删除、无去重、切片/向量化/问答未接入等）已在后续迭代落地，详见 `docs/` 目录实施指南。当前待改进：
 
-| # | 问题 | 说明 |
-| --- | --- | --- |
-| 17 | `status` / `chunk_count` 无写入方 | `ready` / `failed` 状态不可达，等切片/索引链路落地时定状态机 |
-| 18 | 只有 `create_all`，无迁移 | 表结构变更靠手工 DDL |
-| 7 | 无去重 | 同文件重复上传产生重复行 + 重复副本；需先有迁移（加 `content_hash`） |
-| 19 | 时区输出无偏移量 | 库内存 UTC naive 时间，输出 ISO 字符串需给 `DocumentOut` 加序列化器（接口契约变更，等前端联调） |
-
-安全类问题（20–24，暂未处理，需单开一轮动设计）：零认证零授权、`debug=True` + `reload=True` + `0.0.0.0` 暴露、只校验扩展名不校验内容、无删除/审计/日志、`.env` 明文密钥。
+| 问题 | 说明 |
+| --- | --- |
+| 数据库迁移 | 仍以 `create_all` + 手工 DDL 为主，未引入 alembic |
+| 检索并发 | `search_chunks` 的 embedding + Milvus 检索为同步阻塞，高并发下建议用 `run_in_threadpool` 隔离 |
+| 上下文长度 | 问答提示词对召回上下文有截断，超长文档多路召回可进一步优化 |
 
 ---
 
@@ -342,10 +377,10 @@ uv run python -m unittest discover -s tests -t . -v
 
 ## 13. 后续规划（Roadmap）
 
-按依赖顺序推进：
+主链路（鉴权 → 切片 → 向量化入库 → 检索问答 → 前端）已全部打通，后续按优先级：
 
-1. **安全加固**：鉴权、文件真实类型校验、审计日志、密钥管理、收敛 `debug`/`reload`/监听地址（§11 安全类 20–24）。
-2. **文档切分与状态机**：引入切分（chunking）写入 `chunk_count`，并打通 `pending → ready/failed` 状态流转。
-3. **迁移机制**：引入表结构迁移（如 alembic）或明确手工 DDL 流程，为去重（`content_hash`）打基础。
-4. **向量化与 Milvus 入库**：接入 embedding 模型，启用 `pymilvus`，完成切分文本的向量写入。
-5. **检索问答接口**：新增 `/ask` 类端点，串起「检索（Milvus）→ 组装上下文 → DeepSeek 生成」的完整 RAG 链路（`model_factory` 已就绪）。
+1. **数据库迁移**：引入 alembic，规范化表结构演进。
+2. **检索质量**：调优 embedding 与召回策略（多路召回、重排、上下文窗口）。
+3. **性能与并发**：把同步的 embedding/检索改到线程池，引入缓存。
+4. **前端体验**：问答流式输出、引用跳转、文档管理增强。
+5. **生产化**：容器化部署、监控告警、密钥管理收敛。

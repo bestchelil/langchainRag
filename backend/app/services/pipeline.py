@@ -21,6 +21,8 @@ RETRY_BASE_DELAY = 15  # 秒；指数退避 15 → 30 → 60 → 120 …
 RETRY_BACKOFF_MAX = 600  # 单次退避上限 10 分钟
 
 
+# 定义任务时，不需要导入或依赖某个已经创建的 Celery app 实例
+# 当 Celery 应用启动时，它会自动发现并将这些 @shared_task 装饰的函数注册为当前应用的任务。
 @shared_task(bind=True, max_retries=MAX_RETRIES)
 def ingest_document_task(self, document_id: str) -> str:
     """对单个文档执行入库：切分落库 → 向量化 → ready。"""

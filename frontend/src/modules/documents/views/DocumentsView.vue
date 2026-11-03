@@ -7,7 +7,7 @@ import {
   getDocument,
   listDocuments,
   purgeDeletedDocuments,
-  uploadDocument,
+  uploadDocumentsBatch,
 } from "@/modules/documents/api";
 import { useAuthStore } from "@/modules/auth/store";
 import { useToastStore } from "@/shared/stores/toast";
@@ -78,25 +78,6 @@ async function waitForTerminalStatus(id: string): Promise<DocumentOut | null> {
   return null; // 超时
 }
 
-async function pollToReady(id: string) {
-  try {
-    const doc = await waitForTerminalStatus(id);
-    if (!doc) {
-      toast.success("仍在处理中，可稍后刷新查看状态");
-      return;
-    }
-    if (doc.status === "ready") {
-      toast.success(`「${doc.filename}」已入库，共 ${doc.chunk_count} 个分块`);
-    } else if (doc.status === "failed") {
-      toast.error(`「${doc.filename}」处理失败：${doc.error_message ?? "未知错误"}`);
-    }
-  } catch {
-    // 轮询失败不打断用户，靠列表刷新兜底
-  } finally {
-    void load(true);
-  }
-}
-
 // ===== 文件校验 =====
 const MAX_SIZE_MB = 20;
 const ACCEPT_TYPES = [
@@ -108,7 +89,7 @@ const ACCEPT_TYPES = [
 // ===== 上传表单 =====
 const uploadOpen = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
-const pickedFile = ref<File | null>(null);
+const pickedFiles = ref<File[]>([]);
 const pickedError = ref("");
 const topic = ref("");
 const effectiveDate = ref("");
@@ -121,7 +102,7 @@ function openUpload() {
 
 function closeUpload() {
   uploadOpen.value = false;
-  pickedFile.value = null;
+  pickedFiles.value = [];
   pickedError.value = "";
   topic.value = "";
   effectiveDate.value = "";
@@ -135,50 +116,64 @@ function onPickFile() {
 function onFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   pickedError.value = "";
-  const file = input.files?.[0] ?? null;
-  if (!file) {
-    pickedFile.value = null;
+  const files = Array.from(input.files ?? []);
+  if (files.length === 0) {
+    pickedFiles.value = [];
     return;
   }
-  if (!ACCEPT_TYPES.includes(file.type)) {
-    pickedFile.value = null;
+  const badType = files.find((f) => !ACCEPT_TYPES.includes(f.type));
+  if (badType) {
+    pickedFiles.value = [];
     pickedError.value = "仅支持 PDF、DOCX、TXT 格式";
     input.value = "";
     return;
   }
-  if (file.size > MAX_SIZE_MB * 1024 * 1024) {
-    pickedFile.value = null;
+  const oversized = files.find((f) => f.size > MAX_SIZE_MB * 1024 * 1024);
+  if (oversized) {
+    pickedFiles.value = [];
     pickedError.value = `文件大小不能超过 ${MAX_SIZE_MB}MB`;
     input.value = "";
     return;
   }
-  pickedFile.value = file;
+  pickedFiles.value = files;
 }
 
 async function onSubmitUpload() {
   if (submitting.value) return;
-  if (!pickedFile.value) {
+  if (pickedFiles.value.length === 0) {
     pickedError.value = "请先选择要上传的文件";
     return;
   }
   submitting.value = true;
   pickedError.value = "";
   try {
-    const doc = await uploadDocument({
-      file: pickedFile.value,
+    const result = await uploadDocumentsBatch(pickedFiles.value, {
       topic: topic.value.trim() || undefined,
       effectiveDate: effectiveDate.value || undefined,
     });
-    toast.success(`已上传「${doc.filename}」，正在后台处理…`);
     closeUpload();
     void load(true);
-    void pollToReady(doc.id); // 轮询到 ready/failed 后提示并刷新
-  } catch (err) {
-    if (err instanceof ApiError) {
-      pickedError.value = err.message;
+
+    const failedItems = result.results.filter((r) => r.status !== "success");
+    if (result.succeeded === 0) {
+      toast.error("所有文件均未上传成功，请检查文件类型或是否重复");
+    } else if (failedItems.length === 0) {
+      toast.success(`已上传 ${result.succeeded} 份文档，正在后台处理…`);
     } else {
-      pickedError.value = "上传失败，请稍后重试";
+      toast.success(
+        `成功 ${result.succeeded} 份，失败 ${result.failed} 份：` +
+          failedItems.map((r) => `${r.filename}（${r.error ?? r.status}）`).join("；"),
+      );
     }
+    // 成功入队的文档静默轮询到 ready/failed，只刷新列表，不逐个弹 toast（避免刷屏）
+    for (const r of result.results) {
+      if (r.status === "success" && r.document) {
+        void waitForTerminalStatus(r.document.id).finally(() => void load(true));
+      }
+    }
+  } catch (err) {
+    pickedError.value =
+      err instanceof ApiError ? err.message : "上传失败，请稍后重试";
   } finally {
     submitting.value = false;
   }
@@ -353,7 +348,7 @@ function formatDate(value: string): string {
     <AppModal :open="uploadOpen" title="上传文档" @close="!submitting && closeUpload()">
       <form class="upload-form" novalidate @submit.prevent="onSubmitUpload">
           <div class="field">
-            <span class="field-label">文件（PDF / DOCX / TXT，≤{{ MAX_SIZE_MB }}MB）</span>
+            <span class="field-label">文件（PDF / DOCX / TXT，≤{{ MAX_SIZE_MB }}MB，可多选）</span>
             <button class="file-drop" type="button" @click="onPickFile">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -361,7 +356,7 @@ function formatDate(value: string): string {
                 <path d="m17 8-5-5-5 5" />
                 <path d="M12 3v12" />
               </svg>
-              <span v-if="pickedFile">{{ pickedFile.name }}</span>
+              <span v-if="pickedFiles.length">已选 {{ pickedFiles.length }} 个文件</span>
               <span v-else class="file-hint">点击选择文件</span>
             </button>
             <input
@@ -369,6 +364,7 @@ function formatDate(value: string): string {
               class="file-hidden"
               type="file"
               accept=".pdf,.docx,.txt"
+              multiple
               @change="onFileChange"
             />
             <p v-if="pickedError" class="field-error" role="alert">{{ pickedError }}</p>
@@ -389,7 +385,7 @@ function formatDate(value: string): string {
             <button class="btn btn-ghost" type="button" :disabled="submitting" @click="closeUpload">
               取消
             </button>
-            <button class="btn btn-primary" type="submit" :disabled="submitting || !pickedFile">
+            <button class="btn btn-primary" type="submit" :disabled="submitting || !pickedFiles.length">
               <span v-if="submitting" class="spinner" aria-hidden="true"></span>
               {{ submitting ? "上传中…" : "开始上传" }}
             </button>
