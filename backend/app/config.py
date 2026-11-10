@@ -69,6 +69,15 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 30  # 过期时间（分钟）
     cors_origins: list[str] = []  # CORS 白名单，.env 里写 JSON 数组
 
+    # —— 检索链路（父子块混合检索，docs/11）——
+    parent_chunk_size: int = 1200  # 父块上限（字符）：上下文粒度
+    parent_chunk_overlap: int = 0  # 父块不重叠：父块要拼接进同一上下文，重叠=重复内容
+    child_chunk_size: int = 250  # 子块上限（字符）：召回粒度，短文本向量更聚焦
+    child_chunk_overlap: int = 50  # 子块尾部重叠：召回边界容错
+    retrieval_recall_k: int = 20  # 每路各自召回条数（融合前）；融合后取 top_k
+    retrieval_rrf_k: int = 60  # RRF 常数 k：越大对排名靠后项越宽容
+    retrieval_budget_chars: int = 4000  # 上下文预算（字符）：父块合并的总闸门
+
     model_config = SettingsConfigDict(
         env_file=BACKEND_ROOT / ".env",
         env_file_encoding="utf-8",

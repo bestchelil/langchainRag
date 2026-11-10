@@ -73,6 +73,7 @@ def upload_document(
 ):
     """上传文档：仅 admin / uploader 可操作，成功后写入审计。"""
     try:
+        # 流式上传文件   并保留一份pending记录
         document = save_upload(session, file, topic, effective_date)
     except UploadTooLarge as exc:  # ← 必须在 ValueError 前面（它继承自 ValueError）
         raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -297,6 +298,7 @@ def process_document_endpoint(
     current_user: User = Depends(require_role(Role.admin, Role.uploader)),
 ):
     """入库：切分 → 向量化（Milvus）→ ready。"""
+    # 获取文档数据库中的文档
     document = session.get(PolicyDocument, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(status_code=404, detail=f"文档 {document_id} 不存在")

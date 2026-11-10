@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 from backend.app.config import Settings
 from backend.app.services import embedding_factory, vector_store
 from backend.db.base import Base
-from backend.db.models import DocumentChunk, DocumentStatus, PolicyDocument
+from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, PolicyDocument
 
 
 class _FakeEmbedder:
@@ -36,6 +36,9 @@ class _FakeMilvusClient:
     def add_field(self, field_name, datatype, **kwargs):
         return self
 
+    def add_function(self, func):
+        return self
+
     def prepare_index_params(self):
         return self
 
@@ -51,13 +54,19 @@ class _FakeMilvusClient:
     def delete(self, collection_name, filter):
         self.deleted.append((collection_name, filter))
 
-    def search(self, collection_name, data, limit, output_fields):
+    def search(self, collection_name, data, limit, output_fields, anns_field=None, search_params=None):
         return [
             [
                 {
                     "id": "c1",
                     "distance": 0.93,
-                    "entity": {"document_id": "d1", "seq": 0, "content": "命中内容"},
+                    "entity": {
+                        "document_id": "d1",
+                        "parent_id": "p1",
+                        "seq": 0,
+                        "parent_seq": 0,
+                        "content": "命中内容",
+                    },
                 }
             ]
         ]
@@ -97,8 +106,30 @@ class VectorStoreTest(unittest.TestCase):
         )
         session.add(doc)
         session.commit()
+        # 一个父块 + 两个子块（父子块结构；父块不进 Milvus，只有子块入库）
+        session.add(
+            DocumentChunk(
+                id="p1",
+                document_id=doc.id,
+                seq=0,
+                content="父块内容",
+                token_count=4,
+                chunk_role=ChunkRole.parent,
+                parent_id=None,
+            )
+        )
+        session.flush()
         for i in range(2):
-            session.add(DocumentChunk(document_id=doc.id, seq=i, content=f"分块{i}", token_count=2))
+            session.add(
+                DocumentChunk(
+                    document_id=doc.id,
+                    seq=i,
+                    content=f"分块{i}",
+                    token_count=2,
+                    chunk_role=ChunkRole.child,
+                    parent_id="p1",
+                )
+            )
         session.commit()
         return doc
 
@@ -113,9 +144,11 @@ class VectorStoreTest(unittest.TestCase):
                 result = vector_store.index_document(session, doc, settings=self.settings)
 
         self.assertEqual(result.status, DocumentStatus.ready)
-        self.assertEqual(len(client.rows), 2)
+        self.assertEqual(len(client.rows), 2)  # 只写子块，父块不进 Milvus
         self.assertEqual(client.rows[0]["document_id"], result.id)
         self.assertIn("embedding", client.rows[0])
+        self.assertIn("content_tokens", client.rows[0])  # BM25 分词字段
+        self.assertEqual(client.rows[0]["parent_id"], "p1")  # 子块携带父块坐标
 
     def test_index_document_no_chunks_raises(self):
         with self.factory() as session:
@@ -151,15 +184,14 @@ class VectorStoreTest(unittest.TestCase):
                     self.assertEqual(failed.status, DocumentStatus.failed)
                     self.assertIsNotNone(failed.error_message)
 
-    def test_search_chunks_returns_hits(self):
+    def test_dense_search_returns_hits(self):
         client = _FakeMilvusClient()
-        with (
-            patch.object(vector_store, "get_milvus_client", return_value=client),
-            patch.object(embedding_factory, "create_embedding", return_value=_FakeEmbedder()),
-        ):
-            hits = vector_store.search_chunks("查询", top_k=3, settings=self.settings)
+        with patch.object(vector_store, "get_milvus_client", return_value=client):
+            hits = vector_store.dense_search([0.1] * 4, limit=3, settings=self.settings)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["content"], "命中内容")
+        self.assertEqual(hits[0]["parent_id"], "p1")
+        self.assertAlmostEqual(hits[0]["score"], 0.93)
 
 
 if __name__ == "__main__":

@@ -97,22 +97,44 @@ class AskRequest(APIModel):
 
 
 class AskSource(APIModel):
-    """答案引用的单个知识库分块。"""
+    """融合排名后的一个命中子块（展示召回明细）。"""
 
     document_id: str
-    seq: int
+    seq: int  # 子块在全文档的连续序号
+    parent_seq: int  # 所属父块序号
     content: str
-    score: float
+    dense_score: float | None = None  # 向量路余弦相似度
+    dense_rank: int | None = None  # 向量路名次
+    sparse_score: float | None = None  # BM25 分
+    sparse_rank: int | None = None  # BM25 路名次
+    rrf_score: float  # 融合分
+    rank: int  # 融合名次
     filename: str | None = None
     topic: str | None = None
 
 
+class AskContextBlock(APIModel):
+    """进入最终上下文的一个父块（可能被预算截断）。"""
+
+    document_id: str
+    parent_seq: int
+    filename: str | None = None
+    topic: str | None = None
+    content: str
+    truncated: bool = False
+    hit_child_seqs: list[int] = []
+
+
 class AskResponse(APIModel):
-    """问答响应：答案 + 引用来源列表。"""
+    """问答响应：状态说明 + 命中子块明细 + 预算合并后的父块上下文。"""
 
     answer: str
     sources: list[AskSource]
-    
+    context_blocks: list[AskContextBlock]
+    context_chars: int
+    budget_chars: int
+
+
 class UploadItemResult(APIModel):
     """批量上传中单个文件的结果（成功 / 内容重复 / 失败）。"""
 

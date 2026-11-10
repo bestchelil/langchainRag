@@ -7,13 +7,14 @@ Milvus Lite（uri="./milvus.db"）/ Standalone / Cloud，只有 uri 不同，代
 from functools import lru_cache
 from typing import Any
 
-from pymilvus import DataType, MilvusClient
+from pymilvus import DataType, Function, FunctionType, MilvusClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
 from backend.app.services import embedding_factory
-from backend.db.models import DocumentChunk, DocumentStatus, PolicyDocument
+from backend.app.services.tokenizer_zh import tokenize_zh
+from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, PolicyDocument
 
 
 class VectorIndexError(Exception):
@@ -27,20 +28,53 @@ def get_milvus_client(uri: str) -> MilvusClient:
 
 
 def ensure_collection(client: MilvusClient, settings: Settings) -> None:
-    """幂等创建 collection（已存在则跳过）。"""
+    """幂等创建 collection（已存在则跳过）。
+
+    v2 schema（docs/11）：
+    - embedding：dense 向量（bge-m3, COSINE）——语义路
+    - content_tokens：jieba 预分词文本（空格连接）——BM25 输入字段
+    - sparse：BM25 Function 从 content_tokens 自动生成的稀疏向量（IP）——字面路
+    - parent_id / parent_seq：子块所属父块坐标，检索后展开父块用（冗余自 MySQL）
+    """
     name = settings.milvus_collection
     if client.has_collection(name):
         return
 
+    # 建一个没有字段、不校验字段、其余参数可自定义的集合 Schema 对象
     schema = client.create_schema(auto_id=False, enable_dynamic_field=False)
     schema.add_field("id", DataType.VARCHAR, is_primary=True, max_length=36)
     schema.add_field("document_id", DataType.VARCHAR, max_length=36)
-    schema.add_field("seq", DataType.INT64)
+    schema.add_field("parent_id", DataType.VARCHAR, max_length=36)
+    schema.add_field("seq", DataType.INT64)  # 子块在全文档的连续序号
+    schema.add_field("parent_seq", DataType.INT64)  # 所属父块序号
     schema.add_field("content", DataType.VARCHAR, max_length=65535)
+    schema.add_field(
+        "content_tokens",
+        DataType.VARCHAR,
+        max_length=65535,
+        enable_analyzer=True,  # BM25 输入字段必须开启
+        analyzer_params={"tokenizer": "standard"},  # 已预分词，按空格切
+    )
     schema.add_field("embedding", DataType.FLOAT_VECTOR, dim=settings.embedding_dim)
+    schema.add_field("sparse", DataType.SPARSE_FLOAT_VECTOR)
 
+    # BM25 Function：服务端在写入/查询时自动把 content_tokens 编码成 sparse 向量
+    schema.add_function(
+        Function(
+            name="bm25_fn",  # pymilvus 3.0.2 的 Function 第一个位置参数是 name（docs/11 原文遗漏了它）
+            function_type=FunctionType.BM25,
+            input_field_names=["content_tokens"],
+            output_field_names=["sparse"],
+        )
+    )
+    # 返回一个用于承载多个字段索引规则的 IndexParams 对象
     index_params = client.prepare_index_params()
     index_params.add_index(field_name="embedding", index_type="AUTOINDEX", metric_type="COSINE")
+    index_params.add_index(
+        # Milvus 3.0.2：BM25 Function 输出字段的索引 metric 必须是 "BM25"（docs/11 原文写 IP 会报
+        # 1100: index metric type of BM25 function output field must be BM25）
+        field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25"
+    )
 
     client.create_collection(collection_name=name, schema=schema, index_params=index_params)
 
@@ -66,12 +100,13 @@ def index_document(
         session.scalars(
             select(DocumentChunk)
             .where(DocumentChunk.document_id == document.id)
+            .where(DocumentChunk.chunk_role == ChunkRole.child)
             .order_by(DocumentChunk.seq)
         ).all()
     )
 
     if not chunks:
-        raise VectorIndexError("没有可向量化的分块（先执行切分）")
+        raise VectorIndexError("没有可向量化的子块（先执行切分，或存量文档未按父子块重处理）")
 
     embedder = embedding_factory.create_embedding(settings)
     vectors = embedder.embed_documents([c.content for c in chunks])
@@ -89,12 +124,14 @@ def index_document(
             {
                 "id": chunk.id,
                 "document_id": chunk.document_id,
+                "parent_id": chunk.parent_id,
                 "seq": chunk.seq,
+                "parent_seq": _parent_seq_of(session, chunk.parent_id),
                 "content": chunk.content,
+                "content_tokens": tokenize_zh(chunk.content),
                 "embedding": vector,
             }
         )
-
     for start in range(0, len(rows), settings.milvus_batch_size):
         client.insert(
             collection_name=settings.milvus_collection,
@@ -109,6 +146,14 @@ def index_document(
     session.commit()
     session.refresh(document)
     return document
+
+
+def _parent_seq_of(session: Session, parent_id: str | None) -> int:
+    """取父块 seq；异常情况（父块行缺失）返回 -1 供排查。"""
+    if parent_id is None:
+        return -1
+    row = session.get(DocumentChunk, parent_id)
+    return row.seq if row is not None else -1
 
 
 def index_document_by_id(session: Session, document_id: str) -> PolicyDocument:
@@ -130,39 +175,68 @@ def index_document_by_id(session: Session, document_id: str) -> PolicyDocument:
         raise VectorIndexError(str(exc)) from exc
 
 
-def search_chunks(
-    query_text: str,
-    top_k: int = 5,
+# 子块命中统一返回的字段集合：双路检索都要带回父块坐标，供父块展开用
+_CHILD_OUTPUT_FIELDS = ["document_id", "parent_id", "seq", "parent_seq", "content"]
+
+
+def dense_search(
+    query_vector: list[float],
+    limit: int,
     *,
     settings: Settings | None = None,
 ) -> list[dict[str, Any]]:
-    """语义检索（验证用 + 下一阶段 /ask 的基础）。
-
-    返回 [{"document_id","seq","content","score"}...]，score 为余弦相似度（COSINE 下越大越相似）。
-    """
-
+    """语义路：dense 向量 COSINE 检索子块。score 越大越相似。"""
     settings = settings or get_settings()
-    embedder = embedding_factory.create_embedding(settings)
-    query_vector = embedder.embed_query(query_text)
-
     client = get_milvus_client(settings.milvus_uri)
     ensure_collection(client, settings)
     results = client.search(
         collection_name=settings.milvus_collection,
         data=[query_vector],
-        limit=top_k,
-        output_fields=["document_id", "seq", "content"],
+        anns_field="embedding",
+        limit=limit,
+        output_fields=_CHILD_OUTPUT_FIELDS,
+        search_params={"metric_type": "COSINE"},
     )
     hits = results[0] if results else []
-    return [
-        {
-            "document_id": hit["entity"]["document_id"],
-            "seq": hit["entity"]["seq"],
-            "content": hit["entity"]["content"],
-            "score": hit["distance"],
-        }
-        for hit in hits
-    ]
+    return [_hit_to_dict(hit) for hit in hits]
+
+
+def sparse_search(
+    query_tokens: str,
+    limit: int,
+    *,
+    settings: Settings | None = None,
+) -> list[dict[str, Any]]:
+    """字面路：BM25 检索子块。query_tokens 必须是 tokenize_zh 的输出（与入库一致）。
+
+    score 为 BM25 相关性（IP 度量下即 BM25 分），越大越相关。
+    """
+    settings = settings or get_settings()
+    client = get_milvus_client(settings.milvus_uri)
+    ensure_collection(client, settings)
+    results = client.search(
+        collection_name=settings.milvus_collection,
+        data=[query_tokens],  # 传分词文本，服务端经 BM25 Function 自动编码
+        anns_field="sparse",
+        limit=limit,
+        output_fields=_CHILD_OUTPUT_FIELDS,
+        search_params={"metric_type": "BM25"},  # BM25 检索的度量必须是 BM25（与索引一致）
+    )
+    hits = results[0] if results else []
+    return [_hit_to_dict(hit) for hit in hits]
+
+
+def _hit_to_dict(hit: dict[str, Any]) -> dict[str, Any]:
+    """Milvus 命中行 → 统一 dict 形状。"""
+    return {
+        "id": hit["id"],
+        "document_id": hit["entity"]["document_id"],
+        "parent_id": hit["entity"]["parent_id"],
+        "seq": hit["entity"]["seq"],
+        "parent_seq": hit["entity"]["parent_seq"],
+        "content": hit["entity"]["content"],
+        "score": hit["distance"],
+    }
 
 
 def count_chunks(*, settings: Settings | None = None) -> int:

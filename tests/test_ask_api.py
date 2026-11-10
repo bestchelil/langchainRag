@@ -1,4 +1,4 @@
-"""RAG 问答接口自动化测试：mock 召回与生成，不依赖 Milvus/DeepSeek/真实 MySQL。
+"""知识库检索接口测试：mock 召回，不依赖 Milvus/LLM/真实 MySQL。
 
 运行：.venv/Scripts/python.exe -m pytest tests/test_ask_api.py -q
 """
@@ -7,7 +7,7 @@ import os
 import shutil
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -19,6 +19,7 @@ from backend.app.config import Settings
 from backend.app.factory import create_app
 from backend.app.security import get_current_user
 from backend.app.services import qa_service
+from backend.app.services.retrieval_service import ParentBlock, RetrievalResult
 from backend.db.base import Base
 from backend.db.models import DocumentStatus, PolicyDocument, Role, User
 from backend.db.session import get_db
@@ -32,15 +33,37 @@ def make_tmp_dir(name: str) -> Path:
     return path
 
 
-# search_chunks 的返回形状（见 vector_store.py 的 search_chunks docstring）。
-FAKE_HITS = [
-    {
-        "document_id": "doc-1",
-        "seq": 0,
-        "content": "高校毕业生落户需在本市就业并连续缴纳社保满 6 个月。",
-        "score": 0.93,
-    },
-]
+# hybrid_retrieve 的返回形状（见 retrieval_service.RetrievalResult）。
+FAKE_RESULT = RetrievalResult(
+    sources=[
+        {
+            "document_id": "doc-1",
+            "seq": 0,
+            "parent_seq": 0,
+            "content": "高校毕业生落户需在本市就业并连续缴纳社保满 6 个月。",
+            "dense_score": 0.93,
+            "dense_rank": 1,
+            "sparse_score": 8.2,
+            "sparse_rank": 2,
+            "rrf_score": 0.0324,
+            "rank": 1,
+        },
+    ],
+    context_blocks=[
+        ParentBlock(
+            "p1",
+            "doc-1",
+            0,
+            "高校毕业生落户政策全文……",
+            False,
+            "落户政策.txt",
+            "人才政策",
+            [0],
+        ),
+    ],
+    context_chars=120,
+    budget_chars=4000,
+)
 
 
 class AskApiTest(unittest.TestCase):
@@ -118,34 +141,42 @@ class AskApiTest(unittest.TestCase):
             session.commit()
 
     # 注意装饰器自下而上生效：最下面的 patch 是第一个入参。
-    @patch("backend.app.services.qa_service.search_chunks", return_value=FAKE_HITS)
-    @patch("backend.app.services.qa_service.invoke_text", new_callable=AsyncMock)
-    def test_ask_returns_answer_and_sources(self, mock_invoke, _mock_search):
-        mock_invoke.return_value = ("根据 [1] 的说明，需缴纳社保满 6 个月。", {})
-        self._seed_document()
-
-        resp = self.client.post("/api/ask", json={"question": "高校毕业生怎么落户？"})
+    @patch("backend.app.services.qa_service.hybrid_retrieve", return_value=FAKE_RESULT)
+    def test_ask_returns_retrieval_sources_without_llm(self, mock_retrieve):
+        # 即使网关不可用，也不能创建模型或发出 chat/completions 请求。
+        with patch("backend.app.services.model_factory.create_model") as mock_create_model:
+            self._seed_document()
+            resp = self.client.post("/api/ask", json={"question": "高校毕业生怎么落户？"})
 
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
         self.assertEqual(body["code"], 0)
         data = body["data"]
-        self.assertEqual(data["answer"], "根据 [1] 的说明，需缴纳社保满 6 个月。")
+        self.assertIn("混合检索", data["answer"])
+        self.assertIn("未调用 LLM", data["answer"])
         self.assertEqual(len(data["sources"]), 1)
         self.assertEqual(data["sources"][0]["document_id"], "doc-1")
         self.assertEqual(data["sources"][0]["filename"], "落户政策.txt")
         self.assertEqual(data["sources"][0]["topic"], "人才政策")
-        self.assertAlmostEqual(data["sources"][0]["score"], 0.93)
+        self.assertAlmostEqual(data["sources"][0]["dense_score"], 0.93)
+        self.assertAlmostEqual(data["sources"][0]["rrf_score"], 0.0324)
+        # 上下文面板：父块展开 + 预算
+        self.assertEqual(len(data["context_blocks"]), 1)
+        self.assertEqual(data["context_blocks"][0]["filename"], "落户政策.txt")
+        self.assertEqual(data["context_chars"], 120)
+        self.assertEqual(data["budget_chars"], 4000)
+        mock_retrieve.assert_called_once()
+        mock_create_model.assert_not_called()
 
     def test_ask_rejects_blank_question(self):
         resp = self.client.post("/api/ask", json={"question": "   "})
         self.assertEqual(resp.status_code, 422, resp.text)
 
-    @patch("backend.app.services.qa_service.search_chunks", side_effect=RuntimeError("milvus down"))
-    def test_ask_returns_502_on_retrieval_failure(self, _mock_search):
+    @patch("backend.app.services.qa_service.hybrid_retrieve", side_effect=RuntimeError("milvus down"))
+    def test_ask_returns_502_on_retrieval_failure(self, _mock_retrieve):
         resp = self.client.post("/api/ask", json={"question": "社保怎么交？"})
         self.assertEqual(resp.status_code, 502, resp.text)
-        self.assertIn("向量检索失败", resp.json()["message"])
+        self.assertIn("混合检索失败", resp.json()["message"])
 
     def test_ask_requires_auth(self):
         # 临时摘掉鉴权桩，无 token 应返回 401；测完恢复。

@@ -167,3 +167,68 @@ def chunk_text(
     if embed is not None:
         return split_semantic(text, embed)
     return split_recursive(text, chunk_size=chunk_size, overlap=overlap)
+
+
+# ---------------------------------------------------------------------------
+# 两级切分（父子块，docs/11）：父块管上下文，子块管召回
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChildChunk:
+    """子块：参与向量 + BM25 双路召回。seq 为全文档子块连续序号（跨父块）。"""
+
+    seq: int
+    parent_seq: int  # 所属父块的序号
+    content: str
+    token_count: int
+
+
+@dataclass(frozen=True)
+class ParentChunk:
+    """父块：检索命中子块后展开取回的上下文单元。不进 Milvus，只存 MySQL。"""
+
+    seq: int
+    content: str
+    token_count: int
+    children: tuple[ChildChunk, ...]
+
+
+def chunk_parent_child(
+    text: str,
+    *,
+    parent_size: int = 1200,
+    parent_overlap: int = 0,
+    child_size: int = 250,
+    child_overlap: int = 50,
+) -> list[ParentChunk]:
+    """两级切分：先切父块（不重叠），再在每个父块内部切子块（带重叠）。
+
+    为什么父块不重叠：父块要按预算拼接进同一个上下文，重叠会产生重复段落。
+    为什么子块要重叠：子块是召回单元，边界处的 50 字重叠保证跨块的表述不断句。
+    """
+    parents = split_recursive(text, chunk_size=parent_size, overlap=parent_overlap)
+
+    result: list[ParentChunk] = []
+    child_seq = 0  # 全文档连续的子块序号（跨父块稳定坐标）
+    for parent in parents:
+        raw_children = split_recursive(parent.content, chunk_size=child_size, overlap=child_overlap)
+        children = tuple(
+            ChildChunk(
+                seq=child_seq + i,  # 子块序号全文档连续，而非在父块内重新从 0 编号
+                parent_seq=parent.seq,
+                content=child.content,
+                token_count=child.token_count,
+            )
+            for i, child in enumerate(raw_children)
+        )
+        child_seq += len(children)
+        result.append(
+            ParentChunk(
+                seq=parent.seq,
+                content=parent.content,
+                token_count=parent.token_count,
+                children=children,
+            )
+        )
+    return result

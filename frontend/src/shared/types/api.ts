@@ -47,20 +47,40 @@ export interface JwtPayload {
   [key: string]: unknown;
 }
 
-/** 问答引用的一个语义分块来源 */
+/** 融合排名后的一个命中子块 */
 export interface AskSource {
   document_id: string;
   seq: number;
+  parent_seq: number;
   content: string;
-  score: number;
+  dense_score: number | null;
+  dense_rank: number | null;
+  sparse_score: number | null;
+  sparse_rank: number | null;
+  rrf_score: number;
+  rank: number;
   filename: string | null;
   topic: string | null;
 }
 
-/** 问答结果：生成答案 + 引用来源 */
+/** 进入最终上下文的一个父块 */
+export interface AskContextBlock {
+  document_id: string;
+  parent_seq: number;
+  filename: string | null;
+  topic: string | null;
+  content: string;
+  truncated: boolean;
+  hit_child_seqs: number[];
+}
+
+/** 混合检索结果：状态说明 + 命中子块明细 + 预算合并后的父块上下文 */
 export interface AskResponse {
   answer: string;
   sources: AskSource[];
+  context_blocks: AskContextBlock[];
+  context_chars: number;
+  budget_chars: number;
 }
 
 /** 批量上传中单个文件的结果（成功 / 内容重复 / 失败） */

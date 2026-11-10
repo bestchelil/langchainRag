@@ -25,6 +25,8 @@ dependencies = [
     "celery>=5.4.0",
     "redis>=5.0.0",
     "celery-types>=0.26.0",
+    "jieba>=0.42.1",
+    "get-settings",
 ]
 
 [dependency-groups]

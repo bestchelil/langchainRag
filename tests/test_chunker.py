@@ -3,6 +3,7 @@
 import unittest
 
 from backend.app.services.chunker import (
+    chunk_parent_child,
     chunk_text,
     estimate_tokens,
     split_recursive,
@@ -46,6 +47,23 @@ class ChunkerTest(unittest.TestCase):
         self.assertIn("甲主题一", chunks[0].content)
         self.assertIn("甲主题二", chunks[0].content)
         self.assertIn("乙主题", chunks[1].content)
+
+    def test_chunk_parent_child_structure(self) -> None:
+        parents = chunk_parent_child("第一段。" * 200 + "\n\n" + "第二段。" * 200)
+        self.assertGreaterEqual(len(parents), 2)
+        seqs = [c.seq for p in parents for c in p.children]
+        self.assertEqual(seqs, list(range(len(seqs))))  # 子块序号全文档连续
+        for p in parents:
+            self.assertTrue(all(c.parent_seq == p.seq for c in p.children))
+            # 子块是父块的再切分，首子块内容应包含在父块内容中
+            self.assertIn(p.children[0].content, p.content)
+
+    def test_chunk_parent_child_short_text(self) -> None:
+        """短文本：单父块单子块，内容原样。"""
+        parents = chunk_parent_child("一句话。")
+        self.assertEqual(len(parents), 1)
+        self.assertEqual(len(parents[0].children), 1)
+        self.assertEqual(parents[0].children[0].content, "一句话。")
 
 
 if __name__ == "__main__":

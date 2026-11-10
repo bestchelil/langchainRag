@@ -77,6 +77,13 @@ class PolicyDocument(TimestampMixin, Base):
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
 
 
+class ChunkRole(str, enum.Enum):
+    """分块角色：父块（上下文）/ 子块（召回）。存量旧行为 NULL，重处理后即消亡。"""
+
+    parent = "parent"
+    child = "child"
+
+
 class DocumentChunk(TimestampMixin, Base):
     """文档语义分块：每行一个 chunk，供后续向量化 / 检索使用。
 
@@ -91,6 +98,12 @@ class DocumentChunk(TimestampMixin, Base):
     seq: Mapped[int] = mapped_column(Integer, index=True)
     content: Mapped[str] = mapped_column(Text)
     token_count: Mapped[int] = mapped_column(Integer, default=0)  # 估算 token 数，仅作元数据
+    chunk_role: Mapped[ChunkRole | None] = mapped_column(
+        Enum(ChunkRole), nullable=True, comment="父块/子块；NULL=旧单层结构的存量行"
+    )
+    parent_id: Mapped[str | None] = mapped_column(
+        String(36), index=True, nullable=True, comment="子块所属父块的 id（父块自身为 NULL）"
+    )
 
 
 class User(TimestampMixin, Base):

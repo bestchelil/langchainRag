@@ -22,6 +22,7 @@ def get_engine() -> Engine:
         max_overflow=settings.db_max_overflow,
         pool_timeout=settings.db_pool_timeout,
     )
+    # SQLAlchemy 的数据库引擎配置，作用是为每一个 MySQL 数据库连接强制设置时区为 UTC（协调世界时）
     if engine.dialect.name == "mysql":
 
         @event.listens_for(engine, "connect")
