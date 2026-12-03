@@ -229,7 +229,10 @@ def delete_knowledge_base(
         session.execute(delete(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id))
     if WikiFolder.__tablename__ in existing_tables:
         session.execute(delete(WikiFolder).where(WikiFolder.knowledge_base_id == knowledge_base_id))
-    if SyncJob.__tablename__ in existing_tables and DataSourceConnector.__tablename__ in existing_tables:
+    if (
+        SyncJob.__tablename__ in existing_tables
+        and DataSourceConnector.__tablename__ in existing_tables
+    ):
         conn_ids = list(
             session.scalars(
                 select(DataSourceConnector.id).where(

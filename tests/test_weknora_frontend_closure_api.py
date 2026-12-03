@@ -70,7 +70,12 @@ def _setup_app():
 
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_current_user] = lambda: User(
-        id="u1", username="alice", hashed_password="x", role=Role.admin, tenant_id="t1", disabled=False
+        id="u1",
+        username="alice",
+        hashed_password="x",
+        role=Role.admin,
+        tenant_id="t1",
+        disabled=False,
     )
     app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
         embedding_base_url="",
@@ -93,7 +98,10 @@ def test_auth_me_kb_crud_members_chat_and_connector_closure():
         assert me.json()["data"]["user"]["role"] == "admin"
 
         # 2. KB create -> detail -> patch -> members list -> delete
-        created = client.post("/api/knowledge-bases", json={"name": "初始库", "description": "desc"})
+        created = client.post(
+            "/api/knowledge-bases",
+            json={"name": "初始库", "description": "desc"},
+        )
         assert created.status_code == 201
         kb_id = created.json()["id"]
 
