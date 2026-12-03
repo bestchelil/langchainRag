@@ -36,7 +36,7 @@ class GenerateWikiDrafts(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_id: str = Field(min_length=1, max_length=36, strict=True)
-    # Required literal: callers explicitly acknowledge potentially billable model usage.
+    # 调用者明确承认可能产生费用的模型使用。
     confirm_model_costs: Literal[True]
 
     @field_validator("confirm_model_costs", mode="before")
@@ -185,7 +185,9 @@ async def generate_pages(
         # Materialize scoped evidence and release the read transaction before
         # awaiting any paid model call. Persistence rechecks the evidence.
         evidence = load_source_evidence(
-            session, knowledge_base_id=knowledge_base_id, source_id=payload.source_id,
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=payload.source_id,
         )
         session.rollback()
         # Lazily create the model only if generation actually needs it.
@@ -200,7 +202,9 @@ async def generate_pages(
             return text
 
         drafts = await generate_drafts(
-            evidence, knowledge_base_id=knowledge_base_id, generate=generate,
+            evidence,
+            knowledge_base_id=knowledge_base_id,
+            generate=generate,
         )
         _reauthorize_wiki_generation(auth)
         _check_kb(session, knowledge_base_id)

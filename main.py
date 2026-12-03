@@ -18,5 +18,5 @@ if __name__ == "__main__":
         port=settings.port,
         reload=settings.reload,
         log_config=None,  # 关闭 uvicorn 自带日志配置，统一走 JSON
-        timeout_graceful_shutdown=30,  # 优雅停机等待时间（秒）
+        timeout_graceful_shutdown=30,  # 停机等待时间（秒）
     )
