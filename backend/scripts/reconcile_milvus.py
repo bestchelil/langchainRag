@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from backend.app.config import get_settings
 from backend.app.services.vector_store import get_milvus_client
-from backend.db.models import PolicyDocument
+from backend.db.models import TechnicalDocument
 from backend.db.session import get_session_factory
 
 # 一次 query 的上限；Milvus 单次 query 最大 16384，超过需分页（offset）
@@ -24,10 +24,10 @@ def main() -> None:
 
     # 1) 活着 + 已软删的 document_id 集合（清扫过的墓碑行不在库里，天然查不到）
     with get_session_factory()() as session:
-        known_ids = set(session.scalars(select(PolicyDocument.id)).all())
+        known_ids = set(session.scalars(select(TechnicalDocument.id)).all())
         deleted_ids = set(
             session.scalars(
-                select(PolicyDocument.id).where(PolicyDocument.deleted_at.is_not(None))
+                select(TechnicalDocument.id).where(TechnicalDocument.deleted_at.is_not(None))
             ).all()
         )
 

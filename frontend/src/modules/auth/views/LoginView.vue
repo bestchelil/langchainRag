@@ -32,7 +32,7 @@ async function submit() {
 
 <template>
   <main class="login-page">
-    <section class="login-intro"><div class="brand"><span class="brand-mark">政</span>政务知识库</div><div><p class="eyebrow">POLICY INTELLIGENCE</p><h1>让每一份政策文件，<br />都成为可检索的知识。</h1><p class="intro-text">统一管理政策文档，自动完成语义切分与向量入库，为政务知识服务提供可靠的数据基础。</p></div><p class="copyright">安全 · 规范 · 高效</p></section>
+    <section class="login-intro"><div class="brand"><span class="brand-mark">技</span>技术文档知识库</div><div><p class="eyebrow">TECH DOC INTELLIGENCE</p><h1>让每一份技术文档，<br />都成为可检索的知识。</h1><p class="intro-text">统一管理技术文档，自动完成语义切分与向量入库，为技术文档知识服务提供可靠的数据基础。</p></div><p class="copyright">安全 · 规范 · 高效</p></section>
     <section class="login-form-section"><form class="login-card" novalidate @submit.prevent="submit"><p class="eyebrow">WELCOME BACK</p><h2>登录工作台</h2><p class="login-subtitle">使用您的账号访问知识库</p>
       <div class="field"><label class="field-label" for="username">用户名</label><input id="username" v-model="username" class="field-input" autocomplete="username" placeholder="请输入用户名" /></div>
       <div class="field"><label class="field-label" for="password">密码</label><div class="password-wrap"><input id="password" v-model="password" class="field-input" :type="showPassword ? 'text' : 'password'" autocomplete="current-password" placeholder="请输入密码" /><button type="button" @click="showPassword = !showPassword">{{ showPassword ? "隐藏" : "显示" }}</button></div></div>

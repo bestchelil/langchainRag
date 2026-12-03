@@ -19,17 +19,19 @@ const filtered = computed(() => {
 });
 
 async function load(reset = false) {
+  if (loading.value) return;
   loading.value = true;
   error.value = "";
-  if (reset) page.value = 0;
+  const nextPage = reset ? 0 : page.value + 1;
   try {
-    const [items, summary] = await Promise.all([listChunks(PAGE_SIZE, page.value * PAGE_SIZE), getChunkStats()]);
+    const [items, summary] = await Promise.all([listChunks(PAGE_SIZE, nextPage * PAGE_SIZE), getChunkStats()]);
     chunks.value = reset ? items : [...chunks.value, ...items];
+    page.value = nextPage;
     stats.value = summary;
   } catch (err) { error.value = err instanceof ApiError ? err.message : "读取分块失败，请稍后重试"; }
   finally { loading.value = false; }
 }
-function more() { page.value++; void load(); }
+function more() { void load(); }
 onMounted(() => void load(true));
 </script>
 

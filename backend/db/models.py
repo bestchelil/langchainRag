@@ -16,10 +16,13 @@ from sqlalchemy import (
     DateTime,
     Enum,
     Integer,
+    Index,
+    JSON,
     String,
     Text,
     func,
 )
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.db.base import Base
@@ -55,10 +58,10 @@ class TimestampMixin:
     )
 
 
-class PolicyDocument(TimestampMixin, Base):
-    """政策文档：上传后进入 pending，切分/向量化完成后置 ready。"""
+class TechnicalDocument(TimestampMixin, Base):
+    """技术文档：上传后进入 pending，切分/向量化完成后置 ready。"""
 
-    __tablename__ = "policy_document"
+    __tablename__ = "technical_document"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     filename: Mapped[str] = mapped_column(String(255))
@@ -72,6 +75,9 @@ class PolicyDocument(TimestampMixin, Base):
     error_message: Mapped[str | None] = mapped_column(Text)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     index_version: Mapped[int] = mapped_column(Integer, default=1)
+    processing_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    structured_bundle_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    indexed_chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     # 新增内容哈希字段，用于去重  避免重复上传文档
     content_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
@@ -92,11 +98,20 @@ class DocumentChunk(TimestampMixin, Base):
     """
 
     __tablename__ = "document_chunk"
+    __table_args__ = (
+        Index("ix_chunk_doc_section_order", "document_id", "section_key", "doc_order"),
+        Index("ix_chunk_doc_atom", "document_id", "atom_id"),
+    )
+
+    section_key: Mapped[str | None] = mapped_column(String(200))
+    doc_order: Mapped[int | None] = mapped_column(Integer)
+    atom_id: Mapped[str | None] = mapped_column(String(100))
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     document_id: Mapped[str] = mapped_column(String(36), index=True)
     seq: Mapped[int] = mapped_column(Integer, index=True)
-    content: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text().with_variant(LONGTEXT(), "mysql"))
+    source_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     token_count: Mapped[int] = mapped_column(Integer, default=0)  # 估算 token 数，仅作元数据
     chunk_role: Mapped[ChunkRole | None] = mapped_column(
         Enum(ChunkRole), nullable=True, comment="父块/子块；NULL=旧单层结构的存量行"
@@ -104,6 +119,30 @@ class DocumentChunk(TimestampMixin, Base):
     parent_id: Mapped[str | None] = mapped_column(
         String(36), index=True, nullable=True, comment="子块所属父块的 id（父块自身为 NULL）"
     )
+    block_type: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+        comment="来源块类型 text/image/table（docs/12，版面感知路径填充）",
+    )
+    page: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="来源页码（1-based；纯文本路径为 NULL）"
+    )
+    bbox: Mapped[str | None] = mapped_column(
+        String(200), nullable=True, comment="版面坐标 x0,y0,x1,y1（逗号分隔，单位 pt）"
+    )
+    anchor_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, comment="图/表/代码编号锚点（本阶段恒为 NULL，预留）"
+    )
+
+
+class Tenant(TimestampMixin, Base):
+    """多租户隔离边界。"""
+
+    __tablename__ = "tenant"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
 class User(TimestampMixin, Base):
@@ -116,6 +155,7 @@ class User(TimestampMixin, Base):
     hashed_password: Mapped[str] = mapped_column(String(255))
     role: Mapped[Role] = mapped_column(Enum(Role), default=Role.viewer)
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    tenant_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
 
 
 class AuditLog(TimestampMixin, Base):

@@ -1,5 +1,15 @@
-import type { BatchUploadResponse, DocumentOut } from "@/shared/types/api";
+import type { BatchUploadResponse, DocumentCapabilities, DocumentOut } from "@/shared/types/api";
 import { ApiError, request } from "@/shared/http/client";
+
+export async function getDocumentCapabilities(): Promise<DocumentCapabilities> {
+  const res = await request<DocumentCapabilities>("/documents/capabilities");
+  const data = res.data;
+  if (!data || !(data.max_upload_size_mb > 0) || !Number.isInteger(data.max_batch_files)
+    || data.max_batch_files < 1 || !Array.isArray(data.allowed_extensions) || !data.allowed_extensions.length) {
+    throw new ApiError(500, "上传能力配置无效，请稍后重试");
+  }
+  return data;
+}
 
 export interface DocumentListParams {
   limit?: number;

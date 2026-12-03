@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 from backend.app.config import Settings
 from backend.app.services import embedding_factory, vector_store
 from backend.db.base import Base
-from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, PolicyDocument
+from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, TechnicalDocument
 
 
 class _FakeEmbedder:
@@ -48,13 +48,46 @@ class _FakeMilvusClient:
     def create_collection(self, collection_name, schema, index_params):
         self.collections.add(collection_name)
 
-    def insert(self, collection_name, data):
-        self.rows.extend(data)
+    def upsert(self, collection_name, data):
+        ids = {row["id"] for row in data}
+        self.rows[:] = [row for row in self.rows if row["id"] not in ids] + data
+
+    def query_iterator(self, collection_name, filter, output_fields, batch_size, consistency_level):
+        import json
+
+        assert consistency_level == "Strong"
+        doc_id = json.loads(filter.split(" == ", 1)[1])
+        data = [
+            {key: row[key] for key in output_fields}
+            for row in self.rows
+            if row["document_id"] == doc_id
+        ]
+
+        class Iterator:
+            def next(self):
+                batch = data[:batch_size]
+                del data[:batch_size]
+                return batch
+
+            def close(self):
+                pass
+
+        return Iterator()
 
     def delete(self, collection_name, filter):
-        self.deleted.append((collection_name, filter))
+        import json
 
-    def search(self, collection_name, data, limit, output_fields, anns_field=None, search_params=None):
+        self.deleted.append((collection_name, filter))
+        doc, ids = filter.split(" and id in ")
+        doc_id = json.loads(doc.split(" == ", 1)[1])
+        ids = json.loads(ids)
+        self.rows[:] = [
+            row for row in self.rows if row["document_id"] != doc_id or row["id"] not in ids
+        ]
+
+    def search(
+        self, collection_name, data, limit, output_fields, anns_field=None, search_params=None
+    ):
         return [
             [
                 {
@@ -91,11 +124,11 @@ class VectorStoreTest(unittest.TestCase):
     def setUp(self):
         with self.factory() as session:
             session.execute(delete(DocumentChunk))
-            session.execute(delete(PolicyDocument))
+            session.execute(delete(TechnicalDocument))
             session.commit()
 
-    def _make_doc(self, session) -> PolicyDocument:
-        doc = PolicyDocument(
+    def _make_doc(self, session) -> TechnicalDocument:
+        doc = TechnicalDocument(
             filename="a.txt",
             stored_path="unused.txt",
             content_type="text/plain",
@@ -150,9 +183,26 @@ class VectorStoreTest(unittest.TestCase):
         self.assertIn("content_tokens", client.rows[0])  # BM25 分词字段
         self.assertEqual(client.rows[0]["parent_id"], "p1")  # 子块携带父块坐标
 
+    def test_invalid_numeric_vectors_are_rejected_before_upsert(self):
+        for invalid in (float("nan"), float("inf"), 0.0):
+            with self.subTest(invalid=invalid):
+                self.setUp()
+                client = _FakeMilvusClient()
+                with (
+                    patch.object(vector_store, "get_milvus_client", return_value=client),
+                    patch.object(embedding_factory, "create_embedding", return_value=_FakeEmbedder()),
+                    patch.object(_FakeEmbedder, "embed_documents", return_value=[[invalid] * 4] * 2),
+                    self.factory() as session,
+                ):
+                    doc = self._make_doc(session)
+                    with self.assertRaisesRegex(vector_store.VectorIndexError, "非有限数或全零"):
+                        vector_store.index_document(session, doc, settings=self.settings)
+                    self.assertEqual(client.rows, [])
+                    self.assertNotEqual(doc.status, DocumentStatus.ready)
+
     def test_index_document_no_chunks_raises(self):
         with self.factory() as session:
-            doc = PolicyDocument(
+            doc = TechnicalDocument(
                 filename="a.txt",
                 stored_path="unused.txt",
                 content_type="text/plain",
@@ -179,7 +229,7 @@ class VectorStoreTest(unittest.TestCase):
                     doc = self._make_doc(session)
                     with self.assertRaises(vector_store.VectorIndexError):
                         vector_store.index_document_by_id(session, doc.id)
-                    failed = session.get(PolicyDocument, doc.id)
+                    failed = session.get(TechnicalDocument, doc.id)
                     assert failed is not None
                     self.assertEqual(failed.status, DocumentStatus.failed)
                     self.assertIsNotNone(failed.error_message)

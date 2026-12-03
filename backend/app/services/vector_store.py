@@ -4,6 +4,9 @@ Milvus 向量存储：collection 管理、向量写入、删除、检索。
 Milvus Lite（uri="./milvus.db"）/ Standalone / Cloud，只有 uri 不同，代码零改动。
 """
 
+import json
+import logging
+import math
 from functools import lru_cache
 from typing import Any
 
@@ -13,8 +16,9 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
 from backend.app.services import embedding_factory
+from backend.app.services.processor import document_lock
 from backend.app.services.tokenizer_zh import tokenize_zh
-from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, PolicyDocument
+from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, TechnicalDocument
 
 
 class VectorIndexError(Exception):
@@ -61,7 +65,7 @@ def ensure_collection(client: MilvusClient, settings: Settings) -> None:
     # BM25 Function：服务端在写入/查询时自动把 content_tokens 编码成 sparse 向量
     schema.add_function(
         Function(
-            name="bm25_fn",  # pymilvus 3.0.2 的 Function 第一个位置参数是 name（docs/11 原文遗漏了它）
+            name="bm25_fn",  # Function requires an explicit name.
             function_type=FunctionType.BM25,
             input_field_names=["content_tokens"],
             output_field_names=["sparse"],
@@ -73,7 +77,9 @@ def ensure_collection(client: MilvusClient, settings: Settings) -> None:
     index_params.add_index(
         # Milvus 3.0.2：BM25 Function 输出字段的索引 metric 必须是 "BM25"（docs/11 原文写 IP 会报
         # 1100: index metric type of BM25 function output field must be BM25）
-        field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25"
+        field_name="sparse",
+        index_type="SPARSE_INVERTED_INDEX",
+        metric_type="BM25",
     )
 
     client.create_collection(collection_name=name, schema=schema, index_params=index_params)
@@ -87,10 +93,21 @@ def delete_document_vectors(client: MilvusClient, collection: str, document_id: 
 
 def index_document(
     session: Session,
-    document: PolicyDocument,
+    document: TechnicalDocument,
     *,
     settings: Settings | None = None,
-) -> PolicyDocument:
+) -> TechnicalDocument:
+    with document_lock(session, document.id):
+        session.refresh(document)
+        return _index_document(session, document, settings=settings)
+
+
+def _index_document(
+    session: Session,
+    document: TechnicalDocument,
+    *,
+    settings: Settings | None = None,
+) -> TechnicalDocument:
     """把文档的 chunks 向量化后写入 Milvus，并把状态推进到 ready。
 
     前置：document_chunk 里已有该文档的分块（切分阶段产出，见 §5 processor.py）。
@@ -108,39 +125,79 @@ def index_document(
     if not chunks:
         raise VectorIndexError("没有可向量化的子块（先执行切分，或存量文档未按父子块重处理）")
 
-    embedder = embedding_factory.create_embedding(settings)
-    vectors = embedder.embed_documents([c.content for c in chunks])
-    if len(vectors) != len(chunks):
-        raise VectorIndexError("embedding 返回的向量数量与分块数量不一致")
-
+    if document.deleted_at is not None:
+        raise VectorIndexError("文档已删除")
+    document.status = DocumentStatus.pending
+    session.commit()  # Publish isolation before any external writes.
+    batch_size = settings.milvus_batch_size
+    if batch_size <= 0:
+        raise VectorIndexError("milvus_batch_size 必须为正数")
+    expected = {
+        chunk.id: {
+            "id": chunk.id,
+            "document_id": chunk.document_id,
+            "parent_id": chunk.parent_id,
+            "seq": chunk.seq,
+            "parent_seq": _parent_seq_of(session, chunk.parent_id, document.id),
+            "content": chunk.content,
+        }
+        for chunk in chunks
+    }
+    if any(row["parent_seq"] < 0 for row in expected.values()):
+        raise VectorIndexError("子块父关系无效")
     client = get_milvus_client(settings.milvus_uri)
     ensure_collection(client, settings)
-
-    # 重处理：先删旧向量，保证幂等（chunk id 每次重建会变，用 document_id 兜底删）
-    delete_document_vectors(client, settings.milvus_collection, document.id)
-    rows: list[dict[str, Any]] = []
-    for chunk, vector in zip(chunks, vectors, strict=False):
-        rows.append(
+    embedder = embedding_factory.create_embedding(settings)
+    checkpoint = document.indexed_chunk_count
+    if not 0 <= checkpoint <= len(chunks):
+        raise VectorIndexError("持久检查点越界")
+    # Verify acknowledged batches survived; if not, safely replay all stable IDs.
+    if checkpoint:
+        present = _document_rows(client, settings, document.id)
+        if any(present.get(c.id) != expected[c.id] for c in chunks[:checkpoint]):
+            checkpoint = document.indexed_chunk_count = 0
+            session.commit()
+    for start in range(checkpoint, len(chunks), batch_size):
+        session.refresh(document)
+        if document.deleted_at is not None:
+            raise VectorIndexError("文档已删除")
+        batch = chunks[start : start + batch_size]
+        vectors = embedder.embed_documents([chunk.content for chunk in batch])
+        if len(vectors) != len(batch) or any(len(v) != settings.embedding_dim for v in vectors):
+            raise VectorIndexError("embedding 返回的向量数量或维度与分块不一致")
+        if any(
+            not all(math.isfinite(value) for value in vector)
+            or not any(value != 0 for value in vector)
+            for vector in vectors
+        ):
+            raise VectorIndexError("embedding 返回非有限数或全零向量")
+        rows = [
             {
-                "id": chunk.id,
-                "document_id": chunk.document_id,
-                "parent_id": chunk.parent_id,
-                "seq": chunk.seq,
-                "parent_seq": _parent_seq_of(session, chunk.parent_id),
-                "content": chunk.content,
+                **expected[chunk.id],
                 "content_tokens": tokenize_zh(chunk.content),
                 "embedding": vector,
             }
-        )
-    for start in range(0, len(rows), settings.milvus_batch_size):
-        client.insert(
+            for chunk, vector in zip(batch, vectors, strict=True)
+        ]
+        # A timeout after the server writes is ambiguous: replay the same IDs via upsert.
+        client.upsert(collection_name=settings.milvus_collection, data=rows)
+        document.indexed_chunk_count = start + len(batch)
+        session.commit()
+    actual = _document_rows(client, settings, document.id)
+    obsolete = set(actual) - set(expected)
+    # Delete only positively identified IDs belonging to this document, never a collection
+    # or document-wide delete. Retried cleanup is safe after ambiguous timeout.
+    for start in range(0, len(obsolete), batch_size):
+        ids = sorted(obsolete)[start : start + batch_size]
+        client.delete(
             collection_name=settings.milvus_collection,
-            data=rows[start : start + settings.milvus_batch_size],
+            filter=f"document_id == {json.dumps(document.id)} and id in {json.dumps(ids)}",
         )
-
-    if document.status == DocumentStatus.ready:
-        document.index_version += 1  # 重处理才升版本
-
+    if _document_rows(client, settings, document.id) != expected:
+        raise VectorIndexError("发布前强一致全量 ID/内容/父关系校验失败")
+    session.refresh(document)
+    if document.deleted_at is not None:
+        raise VectorIndexError("文档已删除")
     document.status = DocumentStatus.ready
     document.error_message = None
     session.commit()
@@ -148,31 +205,63 @@ def index_document(
     return document
 
 
-def _parent_seq_of(session: Session, parent_id: str | None) -> int:
+def _document_rows(
+    client: MilvusClient,
+    settings: Settings,
+    document_id: str,
+) -> dict[str, dict[str, Any]]:
+    """Iterator avoids Milvus query-window limits on large documents; fail closed."""
+    iterator = client.query_iterator(
+        collection_name=settings.milvus_collection,
+        filter=f"document_id == {json.dumps(document_id)}",
+        output_fields=["id", "document_id", "parent_id", "seq", "parent_seq", "content"],
+        batch_size=settings.milvus_batch_size,
+        consistency_level="Strong",
+    )
+    rows: dict[str, dict[str, Any]] = {}
+    try:
+        while batch := iterator.next():
+            for row in batch:
+                if row["id"] in rows:
+                    raise VectorIndexError("重复向量 ID")
+                rows[row["id"]] = dict(row)
+    finally:
+        iterator.close()
+    return rows
+
+
+def _parent_seq_of(session: Session, parent_id: str | None, document_id: str) -> int:
     """取父块 seq；异常情况（父块行缺失）返回 -1 供排查。"""
     if parent_id is None:
         return -1
     row = session.get(DocumentChunk, parent_id)
-    return row.seq if row is not None else -1
+    if row is None or row.chunk_role != ChunkRole.parent or row.document_id != document_id:
+        return -1
+    return row.seq
 
 
-def index_document_by_id(session: Session, document_id: str) -> PolicyDocument:
+def index_document_by_id(session: Session, document_id: str) -> TechnicalDocument:
     """按 id 向量化入库（供 API/脚本复用）；失败置 failed 并重抛 VectorIndexError。"""
-    document = session.get(PolicyDocument, document_id)
+    document = session.get(TechnicalDocument, document_id)
     if document is None or document.deleted_at is not None:
         raise VectorIndexError(f"文档 {document_id} 不存在或已删除")
+    with document_lock(session, document_id):
+        return _index_by_id_locked(session, document)
+
+
+def _index_by_id_locked(session: Session, document: TechnicalDocument) -> TechnicalDocument:
+    document_id = document.id
     try:
         return index_document(session, document)
     except Exception as exc:
+        logging.getLogger(__name__).warning("Index failed; error_type=%s", type(exc).__name__)
         session.rollback()
-        doc = session.get(PolicyDocument, document_id)
+        doc = session.get(TechnicalDocument, document_id)
         if doc is not None:
             doc.status = DocumentStatus.failed
-            doc.error_message = str(exc)[:1000]
+            doc.error_message = "向量索引失败，请稍后重试或联系管理员"
             session.commit()
-        if isinstance(exc, VectorIndexError):
-            raise
-        raise VectorIndexError(str(exc)) from exc
+        raise VectorIndexError("向量索引失败，请稍后重试或联系管理员") from None
 
 
 # 子块命中统一返回的字段集合：双路检索都要带回父块坐标，供父块展开用

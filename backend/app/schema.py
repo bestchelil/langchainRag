@@ -19,8 +19,9 @@ class ORMModel(APIModel):
 class ApiResponse(APIModel, Generic[T]):
     """统一响应 envelope：code=0 表示成功；非 0 为错误码（对齐 HTTP 状态码）。"""
 
-    code: int = 0
+    code: int = 0  # 状态码   0 表示成功
     message: str = "success"
+    # 泛型数据   接受任意类型数据
     data: T | None = None
 
 
@@ -38,6 +39,11 @@ class DocumentOut(ORMModel):
     index_version: int
     created_at: datetime
 
+    @field_serializer("error_message")
+    def _safe_error_message(self, value: str | None) -> str | None:
+        """历史任务可能保存供应商异常和本机路径；对外只返回安全说明。"""
+        return "文档处理失败，请联系管理员检查任务日志后重试" if value else None
+
     @field_serializer("created_at")
     def _attach_utc(self, value: datetime) -> datetime:
         """MySQL 驱动可能返回无时区的 naive datetime，统一补上 UTC 时区。"""
@@ -50,6 +56,13 @@ class ChunkOut(ORMModel):
     seq: int
     content: str
     token_count: int
+    block_type: str | None = None
+    page: int | None = None
+    bbox: str | None = None
+    anchor_id: str | None = None
+    section_key: str | None = None
+    doc_order: int | None = None
+    atom_id: str | None = None
 
 
 class MilvusChunkOut(APIModel):
@@ -70,6 +83,16 @@ class MilvusChunkStats(APIModel):
     dimension: int
     total_chunks: int
     indexed_documents: int
+
+
+class UploadCapabilities(APIModel):
+    """上传大小按 MiB（1024² 字节）解释；扩展名含前导点。"""
+
+    max_upload_size_mb: int
+    max_upload_size_bytes: int
+    max_batch_files: int
+    allowed_extensions: list[str]
+    size_unit: Literal["MiB"] = "MiB"
 
 
 class TokenOut(APIModel):
@@ -111,6 +134,11 @@ class AskSource(APIModel):
     rank: int  # 融合名次
     filename: str | None = None
     topic: str | None = None
+    block_type: str | None = None  # 来源块类型（版面感知路径有值）
+    page: int | None = None  # 来源页码（1-based）
+    bbox: str | None = None  # 版面坐标（逗号分隔字符串）
+    anchor_id: str | None = None  # 图/表/代码编号锚点
+    source_metadata: dict | None = None
 
 
 class AskContextBlock(APIModel):
@@ -123,12 +151,26 @@ class AskContextBlock(APIModel):
     content: str
     truncated: bool = False
     hit_child_seqs: list[int] = []
+    block_type: str | None = None  # 来源块类型
+    page: int | None = None  # 来源页码（1-based）
+    bbox: str | None = None  # 版面坐标（逗号分隔字符串）
+    anchor_id: str | None = None  # 图/表/代码编号锚点
+    source_metadata: dict | None = None
 
 
 class AskResponse(APIModel):
-    """问答响应：状态说明 + 命中子块明细 + 预算合并后的父块上下文。"""
+    """问答响应：状态说明 + 命中子块明细 + 预算合并后的父块上下文。
+
+    status == "clarification" 时：门控判定检索结果不足以直接作答，answer 为引导语，
+    clarifications 是 grounded 候选方向，用户点选后携带其一再次提问。
+    """
 
     answer: str
+    status: Literal["generated", "retrieval_only", "clarification"]
+    error_code: Literal["GENERATION_FAILED"] | None = None
+    clarifications: list[str] = []
+    gate_action: str | None = None  # 门控动作：answer | clarify（门控关闭时为 None）
+    gate_reason: str | None = None  # 门控判断理由（便于调试）
     sources: list[AskSource]
     context_blocks: list[AskContextBlock]
     context_chars: int

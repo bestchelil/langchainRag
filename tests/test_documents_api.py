@@ -22,7 +22,7 @@ from backend.app.factory import create_app
 from backend.app.security import get_current_user
 from backend.app.services import documents_service
 from backend.db.base import Base
-from backend.db.models import PolicyDocument, Role, User
+from backend.db.models import TechnicalDocument, Role, User
 from backend.db.session import get_db
 
 # 测试用的临时目录放在 tests/.tmp 下，避免依赖系统 %TEMP% 的权限策略。
@@ -61,6 +61,7 @@ class DocumentsApiTest(unittest.TestCase):
         cls._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 
         cls._settings = Settings(
+            _env_file=None,
             deepseek_api_key="test-key",
             database_url="sqlite://",
             jwt_secret_key="test-secret",
@@ -122,7 +123,7 @@ class DocumentsApiTest(unittest.TestCase):
         limiter.reset()
         # 每个用例前清空文档表，避免 content_hash 去重把不同用例的相同内容判成重复
         with self._session_factory() as session:
-            session.execute(delete(PolicyDocument))
+            session.execute(delete(TechnicalDocument))
             session.commit()
 
         # 避免其它测试的调用次数 / 模拟异常影响当前用例。
@@ -154,7 +155,7 @@ class DocumentsApiTest(unittest.TestCase):
         self.assertEqual(data["status"], "pending")
         self.mock_ingest_task.delay.assert_called_once_with(data["id"])
         with self._session_factory() as session:
-            saved = session.get(PolicyDocument, data["id"])
+            saved = session.get(TechnicalDocument, data["id"])
             self.assertIsNotNone(saved)
             self.assertIsNone(saved.deleted_at)
 
@@ -171,16 +172,33 @@ class DocumentsApiTest(unittest.TestCase):
         self.assertEqual(second.status_code, 409, second.text)
         self.mock_ingest_task.delay.assert_called_once_with(first_id)
 
+    def test_doc_binary_is_rejected_before_dispatch(self) -> None:
+        response = self._upload("unsupported.doc", data=b"legacy-doc")
+        self.assertEqual(response.status_code, 400)
+        self.mock_ingest_task.delay.assert_not_called()
+
+    def test_busy_document_delete_returns_conflict(self) -> None:
+        from backend.app.services.processor import DocumentBusyError
+
+        with patch(
+            "backend.app.api.documents.soft_delete", side_effect=DocumentBusyError("secret-path")
+        ):
+            response = self.client.delete("/api/documents/busy")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["message"], "DOCUMENT_BUSY")
+        self.assertNotIn("secret-path", response.text)
+
     def test_broker_failure_marks_saved_document_failed(self) -> None:
         self.mock_ingest_task.delay.side_effect = ConnectionError("broker down")
         response = self._upload("broker-fail.txt", data=b"new-bytes-for-broker")
         self.assertEqual(response.status_code, 200, response.text)
         data = response.json()["data"]
         self.assertEqual(data["status"], "failed")
-        self.assertIn("任务队列投递失败", data["error_message"])
+        self.assertIn("文档处理失败", data["error_message"])
+        self.assertNotIn("broker down", response.text)
         self.mock_ingest_task.delay.assert_called_once_with(data["id"])
         with self._session_factory() as session:
-            saved = session.get(PolicyDocument, data["id"])
+            saved = session.get(TechnicalDocument, data["id"])
             self.assertIsNotNone(saved)
             self.assertEqual(saved.status.value, "failed")
             self.assertIsNone(saved.deleted_at)
@@ -294,6 +312,7 @@ class SaveUploadCleanupTest(unittest.TestCase):
         tmp = make_tmp_dir("cleanup")
         upload_dir = tmp / "upload"
         settings = Settings(
+            _env_file=None,
             deepseek_api_key="test-key",
             database_url="sqlite://",
             jwt_secret_key="test-secret",

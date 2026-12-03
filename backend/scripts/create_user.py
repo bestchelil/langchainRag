@@ -1,8 +1,11 @@
 """创建（或更新）一个用户。
 
-用法：python -m backend.scripts.create_user <username> <password> <role>
+用法：python -m backend.scripts.create_user <username> <role> [--password-stdin]
+不传 --password-stdin 时通过 getpass 交互输入密码；兼容旧 username password role 参数。
 """
 
+import argparse
+import getpass
 import sys
 
 from sqlalchemy import select
@@ -13,15 +16,26 @@ from backend.db.session import get_session_factory
 
 
 def main() -> None:
-    if len(sys.argv) != 4:
-        print("用法: python -m backend.scripts.create_user <username> <password> <role>")
-        raise SystemExit(1)
-    username, password, role_name = sys.argv[1], sys.argv[2], sys.argv[3]
-    try:
-        role = Role(role_name)
-    except ValueError:
-        print(f"角色必须是 {[r.value for r in Role]}")
-        raise SystemExit(1) from None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("username")
+    parser.add_argument("password_or_role", help="角色；旧格式中为密码")
+    parser.add_argument("legacy_role", nargs="?", choices=[r.value for r in Role])
+    parser.add_argument("--password-stdin", action="store_true", help="从标准输入读取一行密码")
+    args = parser.parse_args()
+    username = args.username
+    if args.legacy_role is not None:
+        if args.password_stdin:
+            parser.error("旧密码位置参数不能与 --password-stdin 同时使用")
+        password = args.password_or_role
+        role_name = args.legacy_role
+    else:
+        role_name = args.password_or_role
+        if role_name not in [r.value for r in Role]:
+            parser.error(f"角色必须是 {[r.value for r in Role]}")
+        password = sys.stdin.readline().rstrip("\r\n") if args.password_stdin else getpass.getpass()
+    if not password:
+        parser.error("密码不能为空")
+    role = Role(role_name)
 
     session_factory = get_session_factory()
     with session_factory() as session:

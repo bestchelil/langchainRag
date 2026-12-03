@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
+from backend.db.knowledge_models import KbRole, KnowledgeBase, KnowledgeBaseMember
 from backend.db.models import Role, User
 from backend.db.session import get_db
 
@@ -36,20 +37,17 @@ def verify_password(raw: str, hashed: str) -> bool:
     return password_hash.verify(raw, hashed)
 
 
-def create_access_token(username: str, role: str) -> str:
-    """签发 JWT：sub=用户名，role=角色，exp=过期时间。
-
-    管理员（admin）账号签发的 token 不带 exp 声明，即永不过期；
-    其他角色按 settings.jwt_expire_minutes 过期。
-    """
+def create_access_token(user_id: str, role: str) -> str:
+    """为所有角色签发有有效期的 JWT；旧的无 exp 令牌不再被接受。"""
     settings = get_settings()
-    # 装载负载
-    payload: dict = {"sub": username, "role": role}
-    # 如果不是管理员，则装载过期时间
-    if role != Role.admin.value:
-        # 计算过期时间
-        expire = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
-        payload["exp"] = expire
+    now = datetime.now(UTC)
+    payload = {
+        "sub": user_id,
+        "sub_type": "user_id",
+        "role": role,
+        "iat": now,
+        "exp": now + timedelta(minutes=settings.jwt_expire_minutes),
+    }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
@@ -67,15 +65,19 @@ def get_current_user(
     )
     try:
         # algorithms->算法签名    jwt.decode ->dict[str, Any]
-        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "sub"]},
+        )
     except jwt.PyJWTError:
         raise credentials_exc from None
-    # 这里的get就是对dict的get方法，返回key对应的value，如果key不存在则返回None
-    username = payload.get("sub")
-    if not username:
+    # 显式区分新令牌，避免旧用户名恰好与某个用户 ID 相同而被误认。
+    user_id = payload.get("sub")
+    if payload.get("sub_type") != "user_id" or not isinstance(user_id, str) or not user_id:
         raise credentials_exc
-    # scalar->Any   执行statement（标量（SQL语句））
-    user = session.scalar(select(User).where(User.username == username))
+    user = session.scalar(select(User).where(User.id == user_id))
     if user is None or user.disabled:
         raise credentials_exc
     return user
@@ -89,6 +91,34 @@ def require_role(*allowed: Role):
     def checker(current_user: Annotated[User, Depends(get_current_user)]) -> User:
         if current_user.role not in allowed:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="权限不足")
+        return current_user
+
+    return checker
+
+
+def require_kb_role(*allowed: KbRole):
+    """知识库级 RBAC 依赖工厂：校验租户边界、知识库存在性及成员角色。"""
+
+    def checker(
+        knowledge_base_id: str,
+        current_user: Annotated[User, Depends(get_current_user)],
+        session: Annotated[Session, Depends(get_db)],
+    ) -> User:
+        kb = session.get(KnowledgeBase, knowledge_base_id)
+        if kb is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
+        if kb.tenant_id and current_user.tenant_id and kb.tenant_id != current_user.tenant_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="跨租户访问被拒绝")
+        if current_user.role == Role.admin:
+            return current_user
+        member = session.scalar(
+            select(KnowledgeBaseMember).where(
+                KnowledgeBaseMember.knowledge_base_id == knowledge_base_id,
+                KnowledgeBaseMember.user_id == current_user.id,
+            )
+        )
+        if member is None or member.role not in allowed:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无该知识库操作权限")
         return current_user
 
     return checker

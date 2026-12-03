@@ -1,5 +1,7 @@
 """Milvus 分块看板接口：只读总览统计 + 分页浏览（不含向量）。"""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -7,11 +9,17 @@ from sqlalchemy.orm import Session
 from backend.app.config import get_settings
 from backend.app.rate_limit import limiter
 from backend.app.schema import ApiResponse, MilvusChunkOut, MilvusChunkStats
+from backend.app.security import get_current_user
 from backend.app.services.vector_store import count_chunks, list_chunks
-from backend.db.models import DocumentStatus, PolicyDocument
+from backend.db.models import DocumentStatus, TechnicalDocument
 from backend.db.session import get_db
 
-router = APIRouter(prefix="/chunks", tags=["chunks"])
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/chunks", tags=["chunks"], dependencies=[Depends(get_current_user)])
+
+"""
+这里的接口基本都是为前端服务
+"""
 
 
 @router.get("/stats", response_model=ApiResponse[MilvusChunkStats])
@@ -25,15 +33,16 @@ def chunks_stats(
     try:
         total = count_chunks(settings=settings)
     except Exception as exc:  # Milvus 不可用 / collection 缺失等
-        raise HTTPException(status_code=502, detail=f"读取 Milvus 失败：{exc}") from exc
+        logger.warning("读取分块失败 error_code=CHUNKS_UNAVAILABLE type=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="CHUNKS_UNAVAILABLE") from exc
 
     indexed = (
         session.scalar(
             select(func.count())
-            .select_from(PolicyDocument)
+            .select_from(TechnicalDocument)
             .where(
-                PolicyDocument.status == DocumentStatus.ready,
-                PolicyDocument.deleted_at.is_(None),
+                TechnicalDocument.status == DocumentStatus.ready,
+                TechnicalDocument.deleted_at.is_(None),
             )
         )
         or 0
@@ -61,16 +70,17 @@ def list_milvus_chunks(
     try:
         rows = list_chunks(limit=limit, offset=offset)
     except Exception as exc:  # Milvus 不可用等
-        raise HTTPException(status_code=502, detail=f"读取 Milvus 失败：{exc}") from exc
+        logger.warning("读取分块失败 error_code=CHUNKS_UNAVAILABLE type=%s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="CHUNKS_UNAVAILABLE") from exc
 
     # 关联 MySQL 补上文档文件名/主题，让看板更易读（文档可能已被删，缺省为 None）。
     doc_ids = {row["document_id"] for row in rows}
-    docs: dict[str, PolicyDocument] = {}
+    docs: dict[str, TechnicalDocument] = {}
     if doc_ids:
         docs = {
             d.id: d
             for d in session.scalars(
-                select(PolicyDocument).where(PolicyDocument.id.in_(doc_ids))
+                select(TechnicalDocument).where(TechnicalDocument.id.in_(doc_ids))
             ).all()
         }
 

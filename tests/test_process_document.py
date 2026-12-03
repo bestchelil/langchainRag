@@ -13,7 +13,7 @@ from backend.app.config import Settings
 from backend.app.services import processor
 from backend.app.services.processor import ProcessError, process_document_by_id
 from backend.db.base import Base
-from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, PolicyDocument
+from backend.db.models import ChunkRole, DocumentChunk, DocumentStatus, TechnicalDocument
 
 
 class ProcessDocumentTest(unittest.TestCase):
@@ -40,13 +40,13 @@ class ProcessDocumentTest(unittest.TestCase):
     def setUp(self):
         with self.factory() as session:
             session.execute(delete(DocumentChunk))
-            session.execute(delete(PolicyDocument))
+            session.execute(delete(TechnicalDocument))
             session.commit()
 
-    def _make_doc(self, session, content: str) -> PolicyDocument:
+    def _make_doc(self, session, content: str) -> TechnicalDocument:
         path = self._tmpdir / f"doc-{len(content)}.txt"
         path.write_text(content, encoding="utf-8")
-        doc = PolicyDocument(
+        doc = TechnicalDocument(
             filename=path.name,
             stored_path=str(path),
             content_type="text/plain",
@@ -100,7 +100,7 @@ class ProcessDocumentTest(unittest.TestCase):
                 doc = self._make_doc(session, "   ")
                 with self.assertRaises(ProcessError):
                     process_document_by_id(session, doc.id)
-                failed = session.get(PolicyDocument, doc.id)
+                failed = session.get(TechnicalDocument, doc.id)
                 assert failed is not None
                 self.assertEqual(failed.status, DocumentStatus.failed)
                 self.assertIsNotNone(failed.error_message)

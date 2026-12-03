@@ -17,17 +17,20 @@ from fastapi import (
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.config import get_settings
 from backend.app.rate_limit import limiter
 from backend.app.schema import (
     ApiResponse,
     BatchUploadResponse,
     ChunkOut,
     DocumentOut,
+    UploadCapabilities,
     UploadItemResult,
 )
-from backend.app.security import require_role
+from backend.app.security import get_current_user, require_role
 from backend.app.services.audit import record_audit
 from backend.app.services.documents_service import (
+    ALLOW_EXTENSIONS,
     DocumentNotFound,
     DuplicateFile,
     UploadTooLarge,
@@ -35,13 +38,18 @@ from backend.app.services.documents_service import (
     soft_delete,
 )
 from backend.app.services.pipeline import ingest_document_task
-from backend.app.services.processor import ProcessError, process_document_by_id
+from backend.app.services.processor import (
+    DocumentBusyError,
+    ProcessError,
+    document_lock,
+    process_document_by_id,
+)
 from backend.app.services.purge_service import PurgeError, purge_deleted_documents
 from backend.app.services.vector_store import VectorIndexError, index_document_by_id
 from backend.db.models import (
     DocumentChunk,
     DocumentStatus,
-    PolicyDocument,
+    TechnicalDocument,
     Role,
     User,
 )
@@ -58,9 +66,27 @@ def _display_name(file: UploadFile) -> str:
     return Path(raw).name if raw else "（未命名文件）"
 
 
-router = APIRouter(prefix="/documents", tags=["documents"])
+# 私有知识库：所有读取与写入均先认证；写入另按角色授权。
+router = APIRouter(
+    prefix="/documents", tags=["documents"], dependencies=[Depends(get_current_user)]
+)
 
 
+@router.get("/capabilities", response_model=ApiResponse[UploadCapabilities])
+def upload_capabilities():
+    """上传限制的权威契约；字节数以 MiB（1024²）换算。"""
+    settings = get_settings()
+    return ApiResponse(
+        data=UploadCapabilities(
+            max_upload_size_mb=settings.max_upload_size,
+            max_upload_size_bytes=settings.max_upload_size * 1024 * 1024,
+            max_batch_files=MAX_BATCH_FILES,
+            allowed_extensions=sorted(f".{ext}" for ext in ALLOW_EXTENSIONS),
+        )
+    )
+
+
+# 文档上传接口
 @router.post("", response_model=ApiResponse[DocumentOut])
 @limiter.limit("10/minute")  # 上传：每分钟 10 次
 def upload_document(
@@ -89,7 +115,7 @@ def upload_document(
         session,
         user=current_user,
         action="upload",
-        resource_type="policy_document",
+        resource_type="technical_document",
         resource_id=document.id,
         detail=document.filename,
         request=request,
@@ -119,7 +145,18 @@ def _save_and_dispatch_one(
     request: Request,
     current_user: User,
 ) -> UploadItemResult:
-    """保存并投递单个文件；任何异常都收敛为逐文件结果，不中断批量。"""
+    """保存并投递单个文件。
+
+    任何异常都收敛为逐文件结果，不中断批量。
+
+    :param session: 会话
+    :param file: 上传文件
+    :param topic: 话题
+    :param effective_date: 有效日期
+    :param request: 请求
+    :param current_user: 当前用户
+    :return: 逐文件结果  UploadItemResult  批量上传中单个文件的结果
+    """
     filename = _display_name(file)
     try:
         document = save_upload(session, file, topic, effective_date)
@@ -139,7 +176,7 @@ def _save_and_dispatch_one(
         session,
         user=current_user,
         action="upload",
-        resource_type="policy_document",
+        resource_type="technical_document",
         resource_id=document.id,
         detail=document.filename,
         request=request,
@@ -167,6 +204,7 @@ def _save_and_dispatch_one(
     )
 
 
+# 多文档上传接口
 @router.post("/batch", response_model=ApiResponse[BatchUploadResponse])
 @limiter.limit("3/minute")  # 批量上传：每分钟 3 次（一次请求可含多份文件）
 def upload_documents_batch(
@@ -183,11 +221,14 @@ def upload_documents_batch(
             status_code=400,
             detail=f"一次最多上传 {MAX_BATCH_FILES} 份文件，本次收到 {len(files)} 份",
         )
-
+    # 新建结果列表
     results: list[UploadItemResult] = []
+    # 初始化成功/失败计数器
     succeeded = 0
+    # 初始化失败计数器
     failed = 0
-    for file in files:
+
+    for file in files:  # files为上传的文件列表
         # 开始尝试投递单个文件
         item = _save_and_dispatch_one(session, file, topic, effective_date, request, current_user)
         results.append(item)
@@ -206,6 +247,7 @@ def upload_documents_batch(
     )
 
 
+# 前端的显示现有的未删除文档接口
 @router.get("", response_model=ApiResponse[list[DocumentOut]])
 @limiter.limit("60/minute")  # 列表：每分钟 60 次
 def list_documents(
@@ -216,9 +258,9 @@ def list_documents(
 ):
     """列出未删除的文档，按创建时间倒序，支持分页。"""
     statement = (
-        select(PolicyDocument)
-        .where(PolicyDocument.deleted_at.is_(None))
-        .order_by(PolicyDocument.created_at.desc(), PolicyDocument.id.desc())
+        select(TechnicalDocument)
+        .where(TechnicalDocument.deleted_at.is_(None))
+        .order_by(TechnicalDocument.created_at.desc(), TechnicalDocument.id.desc())
         .limit(limit)
         .offset(offset)
     )
@@ -226,6 +268,7 @@ def list_documents(
     return ApiResponse(data=[DocumentOut.model_validate(d) for d in docs])
 
 
+# 手动清扫接口
 @router.post("/purge-deleted", response_model=ApiResponse[dict[str, int]])
 @limiter.limit("5/minute")
 def purge_deleted_endpoint(
@@ -233,7 +276,7 @@ def purge_deleted_endpoint(
     session: Session = Depends(get_db),
     current_user: User = Depends(require_role(Role.admin)),
 ):
-    """Admin-confirmed manual purge: all tombstones, regardless of age."""
+    """管理员确认的手动清除：所有墓碑（deleted_at），无论年龄."""
     try:
         deleted_count = purge_deleted_documents(
             session,
@@ -243,7 +286,7 @@ def purge_deleted_endpoint(
         )
     except PurgeError as exc:
         logger.exception("手动清扫失败：%s", exc)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="DOCUMENT_DEPENDENCY_FAILED") from exc
     return ApiResponse(data={"deleted_count": deleted_count})
 
 
@@ -255,7 +298,7 @@ def get_document(
     session: Session = Depends(get_db),
 ):
     """查看单个文档（前端上传后轮询状态用）。"""
-    document = session.get(PolicyDocument, document_id)
+    document = session.get(TechnicalDocument, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(status_code=404, detail=f"文档 {document_id} 不存在")
     return ApiResponse(data=DocumentOut.model_validate(document))
@@ -269,17 +312,24 @@ def delete_document(
     session: Session = Depends(get_db),
     current_user: User = Depends(require_role(Role.admin)),
 ):
-    """软删除文档：仅 admin 可操作，成功后写入审计。"""
+    """软删除文档：仅 admin 可操作，成功后写入审计。
+    :param request: 请求
+    :param document_id: 文档 ID
+    :param session: 会话
+    :param current_user: 当前用户
+    """
     try:
         document = soft_delete(session, document_id)
+    except DocumentBusyError as exc:
+        raise HTTPException(status_code=409, detail="DOCUMENT_BUSY") from exc
     except DocumentNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-
+    # 提交审计日志记录
     record_audit(
         session,
         user=current_user,
         action="delete",
-        resource_type="policy_document",
+        resource_type="technical_document",
         resource_id=document_id,
         request=request,
     )
@@ -299,23 +349,30 @@ def process_document_endpoint(
 ):
     """入库：切分 → 向量化（Milvus）→ ready。"""
     # 获取文档数据库中的文档
-    document = session.get(PolicyDocument, document_id)
+    document = session.get(TechnicalDocument, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(status_code=404, detail=f"文档 {document_id} 不存在")
+    if not Path(document.stored_path).is_file():
+        raise HTTPException(status_code=422, detail="SOURCE_FILE_MISSING")
     try:
-        process_document_by_id(session, document_id)  # 1. 切分落库
-        document = index_document_by_id(session, document_id)  # 2. 向量化 + ready
+        # Keep the same ownership across preparation and publication, including commits.
+        with document_lock(session, document_id):
+            process_document_by_id(session, document_id)  # 1. 切分落库
+            document = index_document_by_id(session, document_id)  # 2. 向量化 + ready
+    except DocumentBusyError as exc:
+        raise HTTPException(status_code=409, detail="DOCUMENT_BUSY") from exc
     except ProcessError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        logger.warning("文档处理失败 document_id=%s type=%s", document_id, type(exc).__name__)
+        raise HTTPException(status_code=422, detail="DOCUMENT_PROCESSING_FAILED") from exc
     except VectorIndexError as exc:
         # 文档没问题、依赖（embedding/Milvus）挂了 → 502
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="DOCUMENT_DEPENDENCY_FAILED") from exc
 
     record_audit(
         session,
         user=current_user,
         action="process",
-        resource_type="policy_document",
+        resource_type="technical_document",
         resource_id=document.id,
         detail=document.filename,
         request=request,
@@ -331,7 +388,7 @@ def list_document_chunks(
     session: Session = Depends(get_db),
 ):
     """查看某文档的切分结果（验证语义切割用）。"""
-    document = session.get(PolicyDocument, document_id)
+    document = session.get(TechnicalDocument, document_id)
     if document is None or document.deleted_at is not None:
         raise HTTPException(status_code=404, detail=f"文档 {document_id} 不存在")
     chunks = list(

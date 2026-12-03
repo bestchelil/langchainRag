@@ -1,6 +1,6 @@
-# 政务 RAG 系统（langchainRag）
+# 技术文档 RAG 系统（langchainRag）
 
-> 面向政务政策文档的知识库问答系统。文档上传、切片入库（Milvus）、检索问答（RAG）主链路已全部打通，提供 JWT/RBAC 鉴权与 Web 前端（登录 / 文档管理 / 分块看板 / 智能问答）。
+> 面向技术文档的知识库问答系统。文档上传、切片入库（Milvus）、检索问答（RAG）主链路已全部打通，提供 JWT/RBAC 鉴权与 Web 前端（登录 / 文档管理 / 分块看板 / 智能问答）。
 
 ---
 
@@ -80,19 +80,21 @@ langchainRag/
 │   ├── test_config.py            # 配置加载验证（不读真实 .env，不需真实 Key）
 │   ├── test_documents_api.py     # 接口自动化测试（SQLite 内存库）
 │   ├── test_model_factory.py     # 模型工厂单测（不发起网络请求）
-│   └── manual_upload.ps1         # 手工上传脚本（curl 封装）
-├── examples/                     # 学习用途的独立 Python 示例（不纳入测试）
 └── sample_data/
-    └── policy.txt                # 上传接口的示例政策文件
+    └── fake.pdf                  # 上传接口的示例文档
 ```
 
 ---
 
 ## 4. 环境要求
 
+> 当前开发与交付流程见 [部署与复验指南](docs/14-部署与复验指南.md)。下方历史示例中的业务名称不限定知识库领域，正式部署必须采用本节后的迁移及 worker 步骤。
+
 - Python >= 3.11
 - [uv](https://docs.astral.sh/uv/)（项目用 uv 管理依赖与虚拟环境）
-- MySQL 5.7 / 8.0（本地开发可直接用 Docker 起一个）
+- MySQL 8.0、Redis、支持 BM25 Function 的 Milvus standalone 2.5+（含其 etcd / MinIO 依赖）
+- Node.js 22+ 与 npm（前端构建），可访问的 chat / embedding 模型服务
+- Celery worker；仅启动 API 无法自动完成上传后的分块与索引
 
 ---
 
@@ -101,7 +103,7 @@ langchainRag/
 ### 5.1 安装依赖
 
 ```powershell
-uv sync
+uv sync --locked
 ```
 
 会基于 `uv.lock` 在 `.venv` 中创建虚拟环境并安装依赖。
@@ -134,10 +136,10 @@ MAX_UPLOAD_SIZE=20
 ### 5.3 初始化数据库
 
 ```powershell
-uv run python -m backend.scripts.db_check
+uv run alembic upgrade head
 ```
 
-等价于「连接体检 + `Base.metadata.create_all(...)`」，会创建 `policy_document` 表。**注意：目前没有迁移工具，改表结构需手工 DDL。**
+使用 Alembic 创建并升级所有表。已有数据库先备份并检查 `uv run alembic current`；禁止对已有表直接 `stamp head` 跳过实际迁移。`db_check` 仅用于连接诊断，其 `create_all` 不能升级既有列结构。
 
 ### 5.4 启动服务
 
@@ -145,7 +147,18 @@ uv run python -m backend.scripts.db_check
 uv run python main.py
 ```
 
-服务监听 `http://127.0.0.1:8000`，接口文档在 `http://127.0.0.1:8000/docs`。
+服务监听 `http://127.0.0.1:8000`，接口文档在 `http://127.0.0.1:8000/docs`。另外两个终端分别运行：
+
+```powershell
+# Windows 使用 solo；Linux 可采用 prefork
+uv run celery -A backend.app.core.celery_app:celery_app worker --pool=solo --loglevel=INFO
+
+# 在 frontend 目录
+npm ci
+npm run dev -- --host 127.0.0.1
+```
+
+访问 Vite 输出的地址（通常为 `http://127.0.0.1:5173`），开发代理将 `/api` 转发至 8000。文档、分块和问答接口均需登录，首次部署先创建用户。生产环境必须构建前端并配置同源反向代理，API 不直接托管前端静态文件。
 
 ### 5.5 冒烟验证
 
@@ -154,7 +167,7 @@ uv run python main.py
 uv run python -m backend.scripts.check_model
 
 # 跑测试（不需要 MySQL、不需要真实 Key）
-uv run python -m unittest discover -s tests -t . -v
+uv run pytest --cov=backend --cov-report=term-missing
 
 # 手工上传示例文件
 .\tests\manual_upload.ps1 -Topic "人才政策" -EffectiveDate 2026-01-01
@@ -173,7 +186,7 @@ uv run python -m unittest discover -s tests -t . -v
 | `DEEPSEEK_MODEL` | str | ❌ | `deepseek-v4-flash` | 使用的模型名 |
 | `DEEPSEEK_TEMPERATURE` | float | ❌ | `0.7` | 模型温度（`create_model` 未显式传参时生效） |
 | `DATABASE_URL` | str | ✅ | — | SQLAlchemy 连接串，须以 `mysql+` 开头 |
-| `APP_NAME` | str | ❌ | `政务RAG系统` | 应用名（用于 OpenAPI 标题） |
+| `APP_NAME` | str | ❌ | `技术文档RAG系统` | 应用名（用于 OpenAPI 标题） |
 | `DEBUG` | bool | ❌ | `True` | 调试开关 |
 | `API_PREFIX` | str | ❌ | `/api` | 路由前缀 |
 | `UPLOAD_PATH` | Path | ❌ | `backend/data/upload` | 上传文件落盘目录（相对路径自动锚定到 `backend/`） |
@@ -245,7 +258,7 @@ GET /
 返回：
 
 ```json
-{ "name": "政务RAG", "docs": "/docs", "message": "服务已启动" }
+{ "name": "技术文档RAG", "docs": "/docs", "message": "服务已启动" }
 ```
 
 ### 9.2 上传文档
@@ -266,9 +279,9 @@ Content-Type: multipart/form-data
 ```json
 {
   "id": "5f2b...",
-  "filename": "policy.txt",
-  "content_type": "text/plain",
-  "topic": "人才政策",
+  "filename": "fake.pdf",
+  "content_type": "application/pdf",
+  "topic": "技术文档",
   "effective_date": "2026-01-01",
   "status": "pending",
   "error_message": null,
@@ -339,11 +352,10 @@ Authorization: Bearer <token>
 测试策略：**接口测试不依赖 MySQL、不消耗真实 API Key**——用内存 SQLite + `StaticPool` 建表，通过 monkey-patch 替换 `documents_service.get_settings`，再借助 FastAPI `TestClient` + `dependency_overrides` 覆盖 `get_db`。
 
 ```powershell
-uv run python -m unittest discover -s tests -t . -v
-# -> Ran 15 tests ... OK
+uv run pytest --cov=backend --cov-report=term-missing
 ```
 
-共 15 个用例，覆盖：上传成功、尾斜杠兼容、扩展名/无扩展名拒绝、`topic` 超长拒绝、空 `topic` 归一为 `None`、超大小拒绝、列表分页与边界、落盘失败清理、模型温度取值。
+测试覆盖上传校验、鉴权与角色、分页、落盘失败、模型与问答、来源元信息、检索及索引恢复；具体数量与通过情况以当前运行输出为准。质量门禁同时运行 `uv run ruff check .` 和 `uv run pyrefly check`，前端运行 `npm run build`。
 
 > `tests/test_database.py` 已删除——「连真实 MySQL + create_all」属于环境体检，不是自动化测试，由 `backend/scripts/db_check.py` 替代。
 
@@ -355,9 +367,9 @@ uv run python -m unittest discover -s tests -t . -v
 
 | 问题 | 说明 |
 | --- | --- |
-| 数据库迁移 | 仍以 `create_all` + 手工 DDL 为主，未引入 alembic |
 | 检索并发 | `search_chunks` 的 embedding + Milvus 检索为同步阻塞，高并发下建议用 `run_in_threadpool` 隔离 |
 | 上下文长度 | 问答提示词对召回上下文有截断，超长文档多路召回可进一步优化 |
+| 生产部署 | 业务准确率、并发容量和备份恢复需结合目标环境专项验收 |
 
 ---
 
@@ -379,7 +391,7 @@ uv run python -m unittest discover -s tests -t . -v
 
 主链路（鉴权 → 切片 → 向量化入库 → 检索问答 → 前端）已全部打通，后续按优先级：
 
-1. **数据库迁移**：引入 alembic，规范化表结构演进。
+1. **数据运维**：使用现有 Alembic 迁移链升级结构，完善源文件与索引备份恢复演练。
 2. **检索质量**：调优 embedding 与召回策略（多路召回、重排、上下文窗口）。
 3. **性能与并发**：把同步的 embedding/检索改到线程池，引入缓存。
 4. **前端体验**：问答流式输出、引用跳转、文档管理增强。

@@ -5,6 +5,7 @@
 """
 
 import argparse
+import io
 import sys
 
 from backend.app.services.retrieval_service import hybrid_retrieve
@@ -13,7 +14,8 @@ from backend.db.session import get_session_factory
 
 def main() -> None:
     # Windows 控制台默认 GBK，打印含 emoji 的正文会 UnicodeEncodeError，统一转 UTF-8。
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     parser = argparse.ArgumentParser(description="父子块混合检索冒烟")
     parser.add_argument("query")

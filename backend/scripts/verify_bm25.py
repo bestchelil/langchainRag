@@ -48,7 +48,8 @@ def main() -> None:
     index_params = client.prepare_index_params()
     index_params.add_index(field_name="embedding", index_type="AUTOINDEX", metric_type="COSINE")
     index_params.add_index(
-        # Milvus 3.0.2：BM25 Function 输出字段的索引 metric 必须是 "BM25"（docs/11 原文写 IP 会报 1100）
+        # Milvus 3.0.2：BM25 Function 输出字段的索引 metric 必须是 "BM25"。
+        # docs/11 原文写 IP 会报 1100。
         field_name="sparse", index_type="SPARSE_INVERTED_INDEX", metric_type="BM25"
     )
     client.create_collection(COLLECTION, schema=schema, index_params=index_params)
@@ -77,7 +78,10 @@ def main() -> None:
     )
     print("sparse 路命中（期望 doc0 排第一）：")
     for h in sparse_hits[0]:
-        print(f"  id={h['id']} score={h['distance']:.4f} tokens={h['entity']['content_tokens'][:30]}")
+        print(
+            f"  id={h['id']} score={h['distance']:.4f} "
+            f"tokens={h['entity']['content_tokens'][:30]}"
+        )
 
     # ② dense 单路 search（对照）
     dense_hits = client.search(

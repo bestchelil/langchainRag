@@ -19,7 +19,7 @@ from backend.app.factory import create_app
 from backend.app.security import get_current_user
 from backend.app.services import documents_service, vector_store
 from backend.db.base import Base
-from backend.db.models import AuditLog, DocumentChunk, PolicyDocument, Role, User
+from backend.db.models import AuditLog, DocumentChunk, TechnicalDocument, Role, User
 from backend.db.session import get_db
 from backend.scripts import purge_deleted, reconcile_milvus
 
@@ -77,7 +77,7 @@ class PurgeDeletedTest(unittest.TestCase):
         limiter.reset()
         with self.sessions() as session:
             session.query(DocumentChunk).delete()
-            session.query(PolicyDocument).delete()
+            session.query(TechnicalDocument).delete()
             session.query(AuditLog).delete()
             session.commit()
 
@@ -85,7 +85,7 @@ class PurgeDeletedTest(unittest.TestCase):
         file = self.root / name
         file.write_text(name, encoding="utf-8")
         with self.sessions() as session:
-            doc = PolicyDocument(
+            doc = TechnicalDocument(
                 filename=name,
                 stored_path=str(file),
                 content_type="text/plain",
@@ -107,17 +107,15 @@ class PurgeDeletedTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["deleted_count"], 2)
         with self.sessions() as session:
-            self.assertIsNone(session.get(PolicyDocument, fresh))
-            self.assertIsNone(session.get(PolicyDocument, old))
-            self.assertIsNotNone(session.get(PolicyDocument, live))
-            self.assertEqual(
-                session.scalar(select(AuditLog).where(AuditLog.resource_id == fresh)).username,
-                self.admin.username,
-            )
-            self.assertEqual(
-                session.scalar(select(AuditLog).where(AuditLog.resource_id == old)).action,
-                "purge_deleted",
-            )
+            self.assertIsNone(session.get(TechnicalDocument, fresh))
+            self.assertIsNone(session.get(TechnicalDocument, old))
+            self.assertIsNotNone(session.get(TechnicalDocument, live))
+            fresh_audit = session.scalar(select(AuditLog).where(AuditLog.resource_id == fresh))
+            old_audit = session.scalar(select(AuditLog).where(AuditLog.resource_id == old))
+            assert fresh_audit is not None
+            assert old_audit is not None
+            self.assertEqual(fresh_audit.username, self.admin.username)
+            self.assertEqual(old_audit.action, "purge_deleted")
             self.assertEqual(
                 session.query(DocumentChunk).filter(DocumentChunk.document_id == live).count(), 1
             )
@@ -140,7 +138,7 @@ class PurgeDeletedTest(unittest.TestCase):
         self.app.dependency_overrides.pop(get_current_user)
         self.assertEqual(self.client.post("/api/documents/purge-deleted").status_code, 401)
         with self.sessions() as session:
-            self.assertIsNotNone(session.get(PolicyDocument, target))
+            self.assertIsNotNone(session.get(TechnicalDocument, target))
         self.assertTrue(file.exists())
 
     def test_milvus_failure_keeps_tombstones_and_files(self):
@@ -151,7 +149,7 @@ class PurgeDeletedTest(unittest.TestCase):
             response = self.client.post("/api/documents/purge-deleted")
         self.assertEqual(response.status_code, 502, response.text)
         with self.sessions() as session:
-            self.assertIsNotNone(session.get(PolicyDocument, target))
+            self.assertIsNotNone(session.get(TechnicalDocument, target))
             self.assertEqual(
                 session.query(DocumentChunk).filter(DocumentChunk.document_id == target).count(), 1
             )
@@ -172,8 +170,8 @@ class PurgeDeletedTest(unittest.TestCase):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertEqual(calls, [first, second])
         with self.sessions() as session:
-            self.assertIsNone(session.get(PolicyDocument, first))
-            self.assertIsNotNone(session.get(PolicyDocument, second))
+            self.assertIsNone(session.get(TechnicalDocument, first))
+            self.assertIsNotNone(session.get(TechnicalDocument, second))
         self.assertTrue(second_file.exists())
         retry_response = self.client.post("/api/documents/purge-deleted")
         self.assertEqual(retry_response.json()["data"]["deleted_count"], 1)
@@ -185,7 +183,7 @@ class PurgeDeletedTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["data"]["deleted_count"], 1)
         with self.sessions() as session:
-            self.assertIsNone(session.get(PolicyDocument, target))
+            self.assertIsNone(session.get(TechnicalDocument, target))
 
     def test_script_retains_seven_days_and_dry_run_does_not_delete(self):
         fresh, _ = self.create_document("script-fresh.txt", deleted=True)
@@ -194,11 +192,11 @@ class PurgeDeletedTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(purge_deleted.purge_deleted_documents(), 0)
         with self.sessions() as session:
-            self.assertIsNotNone(session.get(PolicyDocument, old))
+            self.assertIsNotNone(session.get(TechnicalDocument, old))
         self.assertEqual(purge_deleted.purge_deleted_documents(apply=True), 1)
         with self.sessions() as session:
-            self.assertIsNotNone(session.get(PolicyDocument, fresh))
-            self.assertIsNone(session.get(PolicyDocument, old))
+            self.assertIsNotNone(session.get(TechnicalDocument, fresh))
+            self.assertIsNone(session.get(TechnicalDocument, old))
 
     def test_reconcile_reports_all_rows_and_only_deletes_orphans_or_tombstones(self):
         live, _ = self.create_document("reconcile-live.txt", deleted=False)

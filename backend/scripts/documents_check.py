@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from backend.app.config import get_settings
 from backend.app.schema import DocumentOut
 from backend.db.base import Base
-from backend.db.models import DocumentStatus, PolicyDocument
+from backend.db.models import DocumentStatus, TechnicalDocument
 from backend.db.session import get_session_factory
 
 
@@ -25,7 +25,7 @@ def check_database_rows() -> None:
     """查询已有文档的核心状态；连接失败时仅报告错误，不中断其他检查。"""
     try:
         with get_session_factory()() as session:
-            rows = session.scalars(select(PolicyDocument)).all()
+            rows = session.scalars(select(TechnicalDocument)).all()
     except SQLAlchemyError as error:
         print(f"数据库查询失败: {error.__class__.__name__}: {error}")
         return
@@ -58,7 +58,7 @@ def check_routes() -> None:
 def check_schema() -> None:
     """验证 SQLAlchemy 文档对象能通过 from_attributes 转换为 Pydantic 输出模型。"""
     # 手动构造 ORM 实例，模拟从数据库读取到的一条文档记录，不写入数据库。
-    document = PolicyDocument(
+    document = TechnicalDocument(
         id="demo-document-id",
         filename="a.txt",
         stored_path="data/uploads/a.txt",

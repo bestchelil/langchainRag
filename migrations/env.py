@@ -12,7 +12,14 @@ from sqlalchemy import engine_from_config, pool
 from alembic import context
 
 from backend.app.config import get_settings
-from backend.db import models  # noqa: F401  # 导入即注册所有 ORM 模型到 Base.metadata
+from backend.db import (  # noqa: F401  # 注册 ORM 模型
+    chat_models,
+    connector_models,
+    graph_models,
+    knowledge_models,
+    models,
+    wiki_models,
+)
 from backend.db.base import Base
 
 config = context.config

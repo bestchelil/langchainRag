@@ -47,8 +47,23 @@ export interface JwtPayload {
   [key: string]: unknown;
 }
 
+export interface DocumentCapabilities {
+  max_upload_size_mb: number;
+  max_upload_size_bytes?: number;
+  max_batch_files: number;
+  allowed_extensions: string[];
+  size_unit?: string;
+}
+
+export interface SourceLocation {
+  block_type?: string | null;
+  page?: number | null;
+  bbox?: string | null;
+  anchor_id?: string | null;
+}
+
 /** 融合排名后的一个命中子块 */
-export interface AskSource {
+export interface AskSource extends SourceLocation {
   document_id: string;
   seq: number;
   parent_seq: number;
@@ -61,10 +76,11 @@ export interface AskSource {
   rank: number;
   filename: string | null;
   topic: string | null;
+  source_metadata: Record<string, unknown> | null;
 }
 
 /** 进入最终上下文的一个父块 */
-export interface AskContextBlock {
+export interface AskContextBlock extends SourceLocation {
   document_id: string;
   parent_seq: number;
   filename: string | null;
@@ -72,11 +88,18 @@ export interface AskContextBlock {
   content: string;
   truncated: boolean;
   hit_child_seqs: number[];
+  source_metadata: Record<string, unknown> | null;
 }
 
-/** 混合检索结果：状态说明 + 命中子块明细 + 预算合并后的父块上下文 */
+/** 混合检索结果：生成状态、命中子块及预算内的上下文（含可选关系补充）。 */
 export interface AskResponse {
+  /** clarification = 门控判定需要向用户澄清，此时 answer 为引导语、clarifications 为候选方向。 */
+  status: "generated" | "retrieval_only" | "clarification";
+  error_code: "GENERATION_FAILED" | null;
   answer: string;
+  clarifications: string[];
+  gate_action: string | null;
+  gate_reason: string | null;
   sources: AskSource[];
   context_blocks: AskContextBlock[];
   context_chars: number;

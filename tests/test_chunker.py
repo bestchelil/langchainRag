@@ -3,12 +3,14 @@
 import unittest
 
 from backend.app.services.chunker import (
+    chunk_blocks,
     chunk_parent_child,
     chunk_text,
     estimate_tokens,
     split_recursive,
     split_semantic,
 )
+from backend.app.services.extractor import Block
 
 
 class ChunkerTest(unittest.TestCase):
@@ -64,6 +66,36 @@ class ChunkerTest(unittest.TestCase):
         self.assertEqual(len(parents), 1)
         self.assertEqual(len(parents[0].children), 1)
         self.assertEqual(parents[0].children[0].content, "一句话。")
+
+    def test_chunk_blocks_code_branch_verbatim_and_line_split(self) -> None:
+        """code 块：父块 verbatim 完整，子块按换行切（不打碎缩进/换行）。"""
+        code = "def f():\n    return 1\ndef g():\n    return 2"
+        blocks = [
+            Block(page=3, bbox=(0.0, 0.0, 100.0, 50.0), block_type="code", text=code, anchor_id="c1")
+        ]
+        parents = chunk_blocks(
+            blocks, parent_size=1200, parent_overlap=0, child_size=10, child_overlap=0
+        )
+        self.assertEqual(len(parents), 1)
+        p = parents[0]
+        self.assertEqual(p.block_type, "code")
+        self.assertEqual(p.content, code)  # 父块原样保留，含换行/缩进
+        self.assertEqual(p.anchor_id, "c1")
+        self.assertEqual(p.page, 3)
+        self.assertGreater(len(p.children), 1)  # 多行代码切成多个子块
+        # 子块按换行拼接还原原文（block 内换行未被 split_recursive 打碎）
+        self.assertEqual("\n".join(c.content for c in p.children), code)
+        self.assertTrue(all(c.parent_seq == p.seq for c in p.children))
+
+    def test_chunk_blocks_empty_code_skipped(self) -> None:
+        parents = chunk_blocks(
+            [Block(page=1, bbox=None, block_type="code", text="   ", anchor_id=None)],
+            parent_size=1200,
+            parent_overlap=0,
+            child_size=250,
+            child_overlap=50,
+        )
+        self.assertEqual(parents, [])
 
 
 if __name__ == "__main__":

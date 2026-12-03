@@ -1,7 +1,7 @@
 """Celery 应用工厂：broker/backend 从 Settings 读取，JSON 序列化。
 
 worker 启动（项目根目录执行）：
-  .venv\\Scripts\\python.exe -m celery -A backend.app.core.celery_app:celery_app worker --loglevel=info --pool=solo
+  python -m celery -A backend.app.core.celery_app:celery_app worker --loglevel=info --pool=solo
 """
 
 from celery import Celery
@@ -13,7 +13,7 @@ from backend.app.config import get_settings
 # 时不会触发读取 .env，保住「测试不依赖 backend/.env」的既有约定（见 tests/test_documents_api.py）。
 
 
-def make_celery()->Celery:
+def make_celery() -> Celery:
     settings = get_settings()
     app = Celery(
         "backend",
@@ -31,10 +31,12 @@ def make_celery()->Celery:
         # 入库任务含 embedding 网络调用、耗时长：确认后置（acks_late）+ 每次只预取 1 条，
         # 避免长任务卡住整个 worker 的预取队列。
         task_acks_late=True,
+        task_reject_on_worker_lost=True,
         worker_prefetch_multiplier=1,
         task_track_started=True,
     )
     return app
+
 
 celery_app = make_celery()
 # 让 @shared_task 的 .delay() 能找到这个 app（否则默认 app 会指向 amqp:// 连不上）

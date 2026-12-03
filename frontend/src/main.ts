@@ -2,7 +2,11 @@ import { createPinia } from "pinia";
 import { createApp } from "vue";
 
 import App from "@/App.vue";
-import router from "@/router";
+import router, { watchSession } from "@/router";
 import "@/assets/main.css";
 
-createApp(App).use(createPinia()).use(router).mount("#app");
+const app = createApp(App);
+app.use(createPinia());
+app.use(router);
+watchSession();
+app.mount("#app");

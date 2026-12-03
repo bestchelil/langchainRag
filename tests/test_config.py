@@ -15,6 +15,7 @@ from backend.app.config import BACKEND_ROOT, Settings
 class SettingTest(unittest.TestCase):
     def test_required_fields(self) -> None:
         settings = Settings(
+            _env_file=None,  # 隔离真实 backend/.env：本用例只测字段默认值
             deepseek_api_key="test-key",
             database_url="mysql+pymysql://user:pass@127.0.0.1:3306/db",
             jwt_secret_key="test-secret",
@@ -25,20 +26,20 @@ class SettingTest(unittest.TestCase):
     # 测试上传路径是否以 BACKEND_ROOT 为根
     def test_relative_upload_path_is_anchored_at_backend_root(self) -> None:
         settings = Settings(
+            _env_file=None,
             deepseek_api_key="test-key",
             database_url="sqlite://",
             jwt_secret_key="test-secret",
             upload_path=Path("data/upload"),
         )
         self.assertTrue(settings.upload_path.is_absolute())
-        self.assertEqual(
-            settings.upload_path, (BACKEND_ROOT / "data" / "upload").resolve()
-        )
+        self.assertEqual(settings.upload_path, (BACKEND_ROOT / "data" / "upload").resolve())
 
     # 测试绝对路径是否保留
     def test_absolute_upload_path_is_kept(self) -> None:
         absolute = Path.cwd() / "somewhere"
         settings = Settings(
+            _env_file=None,
             deepseek_api_key="test-key",
             database_url="sqlite://",
             jwt_secret_key="test-secret",

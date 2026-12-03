@@ -19,13 +19,14 @@ function logout() {
   <div class="app-shell">
     <a class="skip-link" href="#main-content">跳转到主要内容</a>
     <aside class="sidebar" :class="{ open: menuOpen }">
-      <div class="brand"><span class="brand-mark">政</span><span>政务知识库<small>POLICY KNOWLEDGE</small></span></div>
+      <div class="brand"><span class="brand-mark">技</span><span>技术文档知识库<small>TECH DOCS</small></span></div>
       <nav aria-label="主导航" class="side-nav">
         <RouterLink v-for="item in navItems" :key="item.key" :to="{ name: item.to }" class="nav-link" @click="menuOpen = false">
           <component :is="item.icon" />{{ item.label }}
         </RouterLink>
+        <RouterLink v-if="auth.role === 'admin'" :to="{ name: 'knowledge' }" class="nav-link" @click="menuOpen = false">知识库查看</RouterLink>
       </nav>
-      <div class="side-note"><span class="live-dot"></span>知识服务运行中<p>让政策文件成为可检索的知识</p></div>
+      <div class="side-note"><span class="live-dot"></span>知识服务运行中<p>让技术文档成为可检索的知识</p></div>
     </aside>
     <div v-if="menuOpen" class="sidebar-scrim" @click="menuOpen = false"></div>
     <div class="workspace">

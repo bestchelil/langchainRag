@@ -7,6 +7,7 @@ __pycache__/
 .mypy_cache/
 .pyright/
 backend/data/upload/
+pdf_analysis/acceptance/reset_backups/
 tests/.tmp/
 .coverage
 htmlcov/

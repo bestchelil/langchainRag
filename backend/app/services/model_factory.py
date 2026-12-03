@@ -12,18 +12,29 @@ from backend.app.config import Settings, get_settings
 def create_model(
     temperature: float | None = None,
     settings: Settings | None = None,
+    user_agent: str | None = None,
+    max_tokens: int | None = None,
 ) -> BaseChatModel:
     """按配置初始化聊天模型（OpenAI 协议，指向 DeepSeek 端点）。
 
     temperature 传入时覆盖配置默认值，便于同一模型在不同采样场景复用。
+    user_agent 传入时覆盖配置的 deepseek_user_agent，用于需要特定 UA 的聚合网关。
+    max_tokens 传入时覆盖默认（None=不限制），用于推理模型限长，避免长推理链拖慢批量任务。
     """
     settings = settings or get_settings()
+    ua = settings.deepseek_user_agent if user_agent is None else user_agent
+    extra: dict[str, Any] = {}
+    if ua:
+        extra["default_headers"] = {"User-Agent": ua}
+    if max_tokens is not None:
+        extra["max_tokens"] = max_tokens
     return init_chat_model(
         model_provider="openai",
         model=settings.deepseek_model,
         api_key=settings.deepseek_api_key,
         base_url=settings.deepseek_base_url,
         temperature=settings.deepseek_temperature if temperature is None else temperature,
+        **extra,
     )
 
 

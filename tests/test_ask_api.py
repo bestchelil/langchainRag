@@ -7,7 +7,7 @@ import os
 import shutil
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -21,7 +21,7 @@ from backend.app.security import get_current_user
 from backend.app.services import qa_service
 from backend.app.services.retrieval_service import ParentBlock, RetrievalResult
 from backend.db.base import Base
-from backend.db.models import DocumentStatus, PolicyDocument, Role, User
+from backend.db.models import DocumentStatus, TechnicalDocument, Role, User
 from backend.db.session import get_db
 
 TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
@@ -81,6 +81,7 @@ class AskApiTest(unittest.TestCase):
         cls._session_factory = sessionmaker(bind=engine, expire_on_commit=False)
 
         cls._settings = Settings(
+            _env_file=None,
             deepseek_api_key="test-key",
             database_url="sqlite://",
             jwt_secret_key="test-secret",
@@ -123,12 +124,16 @@ class AskApiTest(unittest.TestCase):
         from backend.app.rate_limit import limiter
 
         limiter.reset()
+        # 任何遗漏的真实模型/HTTP 调用都使测试失败，不允许假 key 外发。
+        guard = patch("httpx.AsyncClient.send", side_effect=AssertionError("network forbidden"))
+        self.network_guard = guard.start()
+        self.addCleanup(guard.stop)
 
     def _seed_document(self, document_id: str = "doc-1") -> None:
         """往内存库塞一份文档，用来验证来源的 filename/topic 补全。"""
         with self._session_factory() as session:
             session.add(
-                PolicyDocument(
+                TechnicalDocument(
                     id=document_id,
                     filename="落户政策.txt",
                     stored_path="unused",
@@ -142,9 +147,14 @@ class AskApiTest(unittest.TestCase):
 
     # 注意装饰器自下而上生效：最下面的 patch 是第一个入参。
     @patch("backend.app.services.qa_service.hybrid_retrieve", return_value=FAKE_RESULT)
-    def test_ask_returns_retrieval_sources_without_llm(self, mock_retrieve):
-        # 即使网关不可用，也不能创建模型或发出 chat/completions 请求。
-        with patch("backend.app.services.model_factory.create_model") as mock_create_model:
+    def test_ask_returns_generated_answer_and_sources(self, mock_retrieve):
+        with (
+            patch("backend.app.services.qa_service.create_model") as mock_create_model,
+            patch(
+                "backend.app.services.qa_service.invoke_text", new_callable=AsyncMock
+            ) as mock_invoke,
+        ):
+            mock_invoke.return_value = ("需连续缴纳社保满6个月。【落户政策.txt】", None)
             self._seed_document()
             resp = self.client.post("/api/ask", json={"question": "高校毕业生怎么落户？"})
 
@@ -152,8 +162,9 @@ class AskApiTest(unittest.TestCase):
         body = resp.json()
         self.assertEqual(body["code"], 0)
         data = body["data"]
-        self.assertIn("混合检索", data["answer"])
-        self.assertIn("未调用 LLM", data["answer"])
+        self.assertEqual(data["status"], "generated")
+        self.assertIsNone(data["error_code"])
+        self.assertIn("社保满6个月", data["answer"])
         self.assertEqual(len(data["sources"]), 1)
         self.assertEqual(data["sources"][0]["document_id"], "doc-1")
         self.assertEqual(data["sources"][0]["filename"], "落户政策.txt")
@@ -166,17 +177,50 @@ class AskApiTest(unittest.TestCase):
         self.assertEqual(data["context_chars"], 120)
         self.assertEqual(data["budget_chars"], 4000)
         mock_retrieve.assert_called_once()
-        mock_create_model.assert_not_called()
+        mock_create_model.assert_called_once()
+        mock_invoke.assert_awaited_once()
+        self.network_guard.assert_not_called()
 
     def test_ask_rejects_blank_question(self):
         resp = self.client.post("/api/ask", json={"question": "   "})
         self.assertEqual(resp.status_code, 422, resp.text)
 
-    @patch("backend.app.services.qa_service.hybrid_retrieve", side_effect=RuntimeError("milvus down"))
+    @patch(
+        "backend.app.services.qa_service.hybrid_retrieve", side_effect=RuntimeError("milvus down")
+    )
     def test_ask_returns_502_on_retrieval_failure(self, _mock_retrieve):
         resp = self.client.post("/api/ask", json={"question": "社保怎么交？"})
         self.assertEqual(resp.status_code, 502, resp.text)
-        self.assertIn("混合检索失败", resp.json()["message"])
+        self.assertEqual(resp.json()["message"], "RETRIEVAL_FAILED")
+        self.assertNotIn("milvus down", resp.text)
+
+    @patch("backend.app.services.qa_service.hybrid_retrieve", return_value=FAKE_RESULT)
+    def test_generation_failure_is_explicit_and_safe(self, _mock_retrieve):
+        with (
+            patch("backend.app.services.qa_service.create_model"),
+            patch(
+                "backend.app.services.qa_service.invoke_text",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("secret-key https://private.endpoint credentials"),
+            ),
+        ):
+            resp = self.client.post("/api/ask", json={"question": "社保？"})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()["data"]
+        self.assertEqual(data["status"], "retrieval_only")
+        self.assertEqual(data["error_code"], "GENERATION_FAILED")
+        self.assertEqual(len(data["sources"]), 1)
+        self.assertNotIn("secret-key", resp.text)
+        self.assertNotIn("private.endpoint", resp.text)
+        self.network_guard.assert_not_called()
+
+    def test_prompt_role_is_neutral_and_configurable(self):
+        prompt = qa_service.build_qa_prompt("问题", "片段")
+        self.assertIn("技术文档问答助手", prompt)
+        self.assertNotIn("政务", prompt)
+        self.assertIn(
+            "技术手册助手", qa_service.build_qa_prompt("Q", "C", assistant_role="技术手册助手")
+        )
 
     def test_ask_requires_auth(self):
         # 临时摘掉鉴权桩，无 token 应返回 401；测完恢复。

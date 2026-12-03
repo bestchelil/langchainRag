@@ -5,11 +5,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from backend.app.api import ask, auth, chunks, documents
+from backend.app.api import (
+    ask,
+    auth,
+    channels,
+    chat,
+    chunks,
+    connectors,
+    documents,
+    knowledge_bases,
+    mcp_server,
+    wiki_pages,
+)
 from backend.app.config import get_settings
 from backend.app.core.health import router as health_router
 from backend.app.core.observability import MetricsMiddleware, metrics
 from backend.app.core.shutdown import lifespan
+from backend.app.core.telemetry import setup_telemetry
 from backend.app.errors import register_exception_handlers
 from backend.app.middleware import AccessLogMiddleware, RequestIDMiddleware
 from backend.app.rate_limit import limiter
@@ -54,13 +66,20 @@ def create_app() -> FastAPI:
     @app.get("/")
     async def root():
         return {
-            "name": "政务RAG",
+            "name": settings.app_name,
             "docs": "/docs",
             "message": "服务已启动",
         }
 
+    app.include_router(knowledge_bases.router, prefix=settings.api_prefix)
+    app.include_router(wiki_pages.router, prefix=settings.api_prefix)
+    app.include_router(connectors.router, prefix=settings.api_prefix)
+    app.include_router(chat.router, prefix=settings.api_prefix)
+    app.include_router(channels.router, prefix=settings.api_prefix)
+    app.include_router(mcp_server.router, prefix=settings.api_prefix)
     app.include_router(documents.router, prefix=settings.api_prefix)
     app.include_router(auth.router, prefix=settings.api_prefix)
     app.include_router(chunks.router, prefix=settings.api_prefix)
     app.include_router(ask.router, prefix=settings.api_prefix)
+    setup_telemetry(app, settings)
     return app

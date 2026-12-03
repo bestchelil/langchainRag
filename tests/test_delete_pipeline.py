@@ -39,7 +39,7 @@ from backend.app.factory import create_app
 from backend.app.security import get_current_user
 from backend.app.services import documents_service, vector_store
 from backend.db.base import Base
-from backend.db.models import DocumentChunk, PolicyDocument, Role, User
+from backend.db.models import DocumentChunk, TechnicalDocument, Role, User
 from backend.db.session import get_db
 
 TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
@@ -140,7 +140,7 @@ class DeletePipelineTest(unittest.TestCase):
 
         limiter.reset()
         with self._session_factory() as session:
-            session.execute(delete(PolicyDocument))
+            session.execute(delete(TechnicalDocument))
             session.execute(delete(DocumentChunk))
             session.commit()
         self.milvus_delete_calls.clear()
@@ -155,15 +155,15 @@ class DeletePipelineTest(unittest.TestCase):
             files={"file": (name, io.BytesIO(data), "text/plain")},
         )
 
-    def _doc(self, document_id: str) -> PolicyDocument | None:
+    def _doc(self, document_id: str) -> TechnicalDocument | None:
         with self._session_factory() as session:
-            return session.get(PolicyDocument, document_id)
+            return session.get(TechnicalDocument, document_id)
 
     def _add_chunks(self, document_id: str, n: int = 2) -> None:
         with self._session_factory() as session:
             for i in range(n):
                 session.add(DocumentChunk(document_id=document_id, seq=i, content=f"chunk-{i}"))
-            doc = session.get(PolicyDocument, document_id)
+            doc = session.get(TechnicalDocument, document_id)
             if doc is not None:
                 doc.chunk_count = n
             session.commit()
@@ -214,7 +214,9 @@ class DeletePipelineTest(unittest.TestCase):
         doc_id = self._upload("d.txt").json()["data"]["id"]
         resp = self.client.delete(f"/api/documents/{doc_id}")
         self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertIsNotNone(self._doc(doc_id).deleted_at)
+        document = self._doc(doc_id)
+        assert document is not None
+        self.assertIsNotNone(document.deleted_at)
 
     def test_5_reupload_after_delete_returns_200(self) -> None:
         """BUG③ 核心验收：删除后同一份文件可重新上传（修复前 409）。"""
@@ -229,7 +231,9 @@ class DeletePipelineTest(unittest.TestCase):
         self.assertEqual(second.status_code, 200, second.text)
         new_id = second.json()["data"]["id"]
         self.assertNotEqual(new_id, doc_id)  # 新行、新 id
-        self.assertIsNone(self._doc(new_id).deleted_at)
+        document = self._doc(new_id)
+        assert document is not None
+        self.assertIsNone(document.deleted_at)
 
     def test_6_duplicate_upload_still_409_when_alive(self) -> None:
         """清单：未删除的相同内容再传仍 409（去重没被改坏）。"""

@@ -1,4 +1,4 @@
-"""知识库检索接口：仅返回召回分块与来源，不调用 LLM。"""
+"""知识库问答接口：混合检索后调用 LLM 生成带出处的回答，同时返回召回分块与来源作为事实依据。"""
 
 import logging
 
@@ -26,7 +26,7 @@ async def ask_endpoint(
     session: Session = Depends(get_db),
     current_user: User = Depends(require_role(Role.admin, Role.uploader, Role.viewer)),
 ):
-    """语义检索并返回分块、相似度与来源；不生成回答，任意登录用户可用。"""
+    """语义检索 + LLM 生成回答；返回回答文本、命中分块与父块来源，任意登录用户可用。"""
     try:
         result = await ask_question(
             body.question,
@@ -34,15 +34,14 @@ async def ask_endpoint(
             session=session,
         )
     except QaError as exc:
-        logger.exception("知识库召回失败：%s", exc)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail="RETRIEVAL_FAILED") from exc
 
     # 审计埋点：原样保留（docs/11 Phase 6.3），记录检索行为用于合规追溯
     record_audit(
         session,
         user=current_user,
         action="ask",
-        resource_type="policy_document",
+        resource_type="technical_document",
         detail=body.question[:200],
         request=request,
     )
@@ -50,6 +49,11 @@ async def ask_endpoint(
     return ApiResponse(
         data=AskResponse(
             answer=result["answer"],
+            status=result["status"],
+            error_code=result["error_code"],
+            clarifications=result.get("clarifications", []),
+            gate_action=result.get("gate_action"),
+            gate_reason=result.get("gate_reason"),
             sources=[AskSource(**s) for s in result["sources"]],
             context_blocks=[AskContextBlock(**b) for b in result["context_blocks"]],
             context_chars=result["context_chars"],

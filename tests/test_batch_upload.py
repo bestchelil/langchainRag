@@ -18,7 +18,7 @@ from backend.app.factory import create_app
 from backend.app.security import get_current_user
 from backend.app.services import documents_service
 from backend.db.base import Base
-from backend.db.models import PolicyDocument, Role, User
+from backend.db.models import TechnicalDocument, Role, User
 from backend.db.session import get_db
 
 TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
@@ -91,7 +91,7 @@ class BatchUploadApiTest(unittest.TestCase):
 
         limiter.reset()
         with self._session_factory() as session:
-            session.execute(delete(PolicyDocument))
+            session.execute(delete(TechnicalDocument))
             session.commit()
         self.mock_ingest_task.reset_mock(side_effect=True)
 
@@ -170,7 +170,7 @@ class BatchUploadApiTest(unittest.TestCase):
         self.assertEqual(results["3.txt"]["status"], "failed")
         self.assertIn("任务队列投递失败", results["3.txt"]["error"])
         with self._session_factory() as session:
-            saved = session.get(PolicyDocument, results["3.txt"]["document"]["id"])
+            saved = session.get(TechnicalDocument, results["3.txt"]["document"]["id"])
             self.assertIsNotNone(saved)
             self.assertEqual(saved.status.value, "failed")
 

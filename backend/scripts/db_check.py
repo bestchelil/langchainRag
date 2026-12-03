@@ -5,7 +5,7 @@
 
 from sqlalchemy import inspect, text
 
-from backend.db.models import PolicyDocument
+from backend.db.models import TechnicalDocument
 from backend.db.session import get_engine, get_session_factory
 
 
@@ -20,9 +20,9 @@ def check_table() -> None:
     engine = get_engine()
     tables = inspect(engine).get_table_names()
     # assert 表示断言 用来在运行时做一次校验
-    assert PolicyDocument.__tablename__ in tables, tables
+    assert TechnicalDocument.__tablename__ in tables, tables
 
-    print(f"{PolicyDocument.__tablename__} 表存在")
+    print(f"{TechnicalDocument.__tablename__} 表存在")
 
 
 def main() -> None:

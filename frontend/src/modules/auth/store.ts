@@ -1,7 +1,7 @@
-import { computed, ref } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { defineStore } from "pinia";
 
-import { getStoredToken, setStoredToken } from "@/shared/http/client";
+import { getStoredToken, SESSION_CHANGED_EVENT, setStoredToken } from "@/shared/http/client";
 import type { JwtPayload } from "@/shared/types/api";
 
 function decodePayload(token: string | null): JwtPayload | null {
@@ -22,12 +22,25 @@ export const useAuthStore = defineStore("auth", () => {
   const payload = computed(() => decodePayload(token.value));
   const username = computed(() => payload.value?.sub ?? "用户");
   const role = computed(() => payload.value?.role ?? "viewer");
+  const now = ref(Date.now());
   const isAuthenticated = computed(() => {
     const expiresAt = payload.value?.exp;
-    return !!payload.value && (!expiresAt || expiresAt * 1000 > Date.now());
+    return !!payload.value && typeof expiresAt === "number" && expiresAt * 1000 > now.value;
   });
-  const canUpload = computed(() => ["admin", "uploader"].includes(role.value));
-  const canDelete = computed(() => role.value === "admin");
+  const syncSession = () => { token.value = getStoredToken(); now.value = Date.now(); };
+  window.addEventListener(SESSION_CHANGED_EVENT, syncSession);
+  window.addEventListener("storage", syncSession);
+  window.addEventListener("focus", syncSession);
+  const timer = window.setInterval(() => { now.value = Date.now(); }, 1000);
+  watch(isAuthenticated, (valid) => { if (!valid && token.value) logout(); }, { immediate: true });
+  onScopeDispose(() => {
+    window.clearInterval(timer);
+    window.removeEventListener(SESSION_CHANGED_EVENT, syncSession);
+    window.removeEventListener("storage", syncSession);
+    window.removeEventListener("focus", syncSession);
+  });
+  const canUpload = computed(() => isAuthenticated.value && ["admin", "uploader"].includes(role.value));
+  const canDelete = computed(() => isAuthenticated.value && role.value === "admin");
   const roleLabel = computed(() => ({ admin: "管理员", uploader: "上传员", viewer: "查看者" })[role.value] ?? role.value);
 
   function setToken(value: string) {

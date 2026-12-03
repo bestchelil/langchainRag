@@ -1,3 +1,4 @@
+import { watch } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 
 import { useAuthStore } from "@/modules/auth/store";
@@ -16,7 +17,10 @@ const router = createRouter({
       path: "/",
       component: () => import("@/views/LayoutView.vue"),
       redirect: { name: "documents" },
-      children: modules.flatMap((module) => module.routes),
+      children: [
+        ...modules.flatMap((module) => module.routes),
+        { path: "knowledge", name: "knowledge", component: () => import("@/modules/knowledge/KnowledgeView.vue"), meta: { title: "知识库查看", adminOnly: true } },
+      ],
     },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],
@@ -27,11 +31,22 @@ router.beforeEach((to) => {
   const auth = useAuthStore();
   if (!to.meta.public && !auth.isAuthenticated) return { name: "login", query: { redirect: to.fullPath } };
   if (to.name === "login" && auth.isAuthenticated) return { name: "documents" };
+  if (to.meta.adminOnly && auth.role !== "admin") return { name: "documents" };
   return true;
 });
 
 router.afterEach((to) => {
-  document.title = `${String(to.meta.title ?? "工作台")} · 政务知识库`;
+  document.title = `${String(to.meta.title ?? "工作台")} · 技术文档知识库`;
 });
+
+export function watchSession() {
+  const auth = useAuthStore();
+  watch(() => auth.isAuthenticated, (valid) => {
+    const current = router.currentRoute.value;
+    if (!valid && !current.meta.public) {
+      void router.replace({ name: "login", query: { redirect: current.fullPath } });
+    }
+  });
+}
 
 export default router;
