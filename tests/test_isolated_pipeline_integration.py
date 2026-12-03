@@ -15,7 +15,12 @@ from backend.app.services.knowledge_isolation import validate_snapshot
 from backend.app.services.knowledge_source_import import register_source
 from backend.app.services.parse_artifacts import save_parse_artifact
 from backend.app.services.weknora_reader import ParsedDocument
-from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
+from backend.db.knowledge_models import (
+    KnowledgeBase,
+    KnowledgeBaseMember,
+    KnowledgeChunk,
+    KnowledgeSource,
+)
 from backend.db.models import DocumentChunk, Role, TechnicalDocument, User
 from backend.db.session import get_db
 
@@ -24,7 +29,14 @@ from backend.db.session import get_db
 def isolated_app():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
                            poolclass=StaticPool)
-    for model in (KnowledgeBase, KnowledgeSource, KnowledgeChunk, TechnicalDocument, DocumentChunk):
+    for model in (
+        KnowledgeBase,
+        KnowledgeBaseMember,
+        KnowledgeSource,
+        KnowledgeChunk,
+        TechnicalDocument,
+        DocumentChunk,
+    ):
         model.__table__.create(engine)
     app = FastAPI()
     app.include_router(router)
@@ -104,7 +116,10 @@ def test_artifact_to_admin_inspection_and_rollback_on_mismatch(tmp_path, isolate
     app.dependency_overrides[get_current_user] = lambda: User(
         id="viewer", username="viewer", role=Role.viewer, disabled=False,
     )
-    for path in ("/knowledge-bases", f"/knowledge-bases/{kb_id}/sources",
+    list_res = client.get("/knowledge-bases")
+    assert list_res.status_code == 200
+    assert list_res.json() == []
+    for path in (f"/knowledge-bases/{kb_id}/sources",
                  f"/knowledge-bases/{kb_id}/sources/{source_id}/chunks",
                  f"/knowledge-bases/{kb_id}/search-literal?q=GPIO"):
         assert client.get(path).status_code == 403

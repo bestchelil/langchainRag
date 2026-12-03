@@ -49,8 +49,8 @@ from backend.app.services.vector_store import VectorIndexError, index_document_b
 from backend.db.models import (
     DocumentChunk,
     DocumentStatus,
-    TechnicalDocument,
     Role,
+    TechnicalDocument,
     User,
 )
 from backend.db.session import get_db

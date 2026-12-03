@@ -5,15 +5,65 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
-from backend.app.config import Settings
 from backend.app.services import weknora_grpc
-from backend.app.services.weknora_reader import ParsedDocument, SourceSpan
+from backend.app.services.weknora_reader import ParsedDocument, ParsedImage, SourceSpan
+
+SUPPORTED_UPLOAD_EXTENSIONS = frozenset({
+    ".txt",
+    ".md",
+    ".markdown",
+    ".pdf",
+    ".docx",
+    ".xlsx",
+    ".xlsm",
+    ".html",
+    ".htm",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+})
+
+_IMAGE_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
 
 
 class UnsupportedFormatError(ValueError):
     """File extension or payload cannot be parsed by any configured engine."""
+
+
+class _HtmlTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in {"script", "style"}:
+            self._skip_depth += 1
+        elif tag.lower() in {"p", "br", "div", "li", "h1", "h2", "h3", "h4", "tr"}:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"script", "style"} and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._parts.append(data)
+
+    def text(self) -> str:
+        joined = "".join(self._parts)
+        return re.sub(r"\n{3,}", "\n\n", joined).strip()
 
 
 def _parse_text(content: bytes, sha256: str) -> ParsedDocument:
@@ -39,7 +89,7 @@ def _parse_pdf_local(content: bytes, sha256: str) -> ParsedDocument:
     cursor = 0
     try:
         for page_idx in range(len(doc)):
-            page_text = doc[page_idx].get_text("text").strip()
+            page_text = str(doc[page_idx].get_text("text")).strip()
             if not page_text:
                 continue
             if parts:
@@ -101,7 +151,7 @@ def _parse_docx_local(content: bytes, sha256: str) -> ParsedDocument:
 
 def _parse_xlsx_local(content: bytes, sha256: str) -> ParsedDocument:
     try:
-        import openpyxl
+        import openpyxl  # type: ignore[missing-import]
     except ImportError as exc:
         raise UnsupportedFormatError("openpyxl is required to parse Excel files") from exc
 
@@ -141,27 +191,69 @@ def _parse_xlsx_local(content: bytes, sha256: str) -> ParsedDocument:
     )
 
 
+def _parse_html_local(content: bytes, sha256: str) -> ParsedDocument:
+    parser = _HtmlTextExtractor()
+    parser.feed(content.decode("utf-8", errors="replace"))
+    parser.close()
+    text = parser.text()
+    if not text:
+        raise UnsupportedFormatError("HTML contains no extractable text")
+    span = SourceSpan(start=0, end=len(text), locator_json=json.dumps({"page": 1, "type": "html"}))
+    return ParsedDocument(
+        markdown=text,
+        metadata={"engine": "local-html"},
+        sources=(span,),
+        images=(),
+        source_sha256=sha256,
+    )
+
+
+def _parse_image_local(content: bytes, *, filename: str, ext: str, sha256: str) -> ParsedDocument:
+    mime = _IMAGE_MIME_BY_EXT[ext]
+    safe_ref = f"upload/{Path(filename).name}"
+    md = f"![{Path(filename).stem}]({safe_ref})"
+    image = ParsedImage(
+        filename=Path(filename).name,
+        original_ref=safe_ref,
+        mime_type=mime,
+        storage_key="",
+        data=content,
+    )
+    span = SourceSpan(start=0, end=len(md), locator_json=json.dumps({"page": 1, "type": "image"}))
+    return ParsedDocument(
+        markdown=md,
+        metadata={"engine": "local-image"},
+        sources=(span,),
+        images=(image,),
+        source_sha256=sha256,
+    )
+
+
 def parse_document_bytes(
     content: bytes,
     *,
     filename: str,
-    settings: Settings,
+    settings: Any,
+    engine: str | None = None,
 ) -> ParsedDocument:
     """Parse raw document bytes via WeKnora docreader gRPC or local Python fallback."""
     if not content:
         raise UnsupportedFormatError("empty document bytes")
 
-    if settings.docreader_address.strip() and settings.docreader_proto_dir.strip():
-        protocol = weknora_grpc.load_protocol(Path(settings.docreader_proto_dir))
+    chosen_engine = engine or getattr(settings, "docreader_engine", "builtin")
+    docreader_addr = getattr(settings, "docreader_address", "").strip()
+    docreader_proto = getattr(settings, "docreader_proto_dir", "").strip()
+    if docreader_addr and docreader_proto and chosen_engine != "local":
+        protocol = weknora_grpc.load_protocol(Path(docreader_proto))
         return weknora_grpc.parse_bytes(
-            settings.docreader_address,
+            docreader_addr,
             content,
             file_name=filename,
             protocol=protocol,
-            timeout=settings.docreader_timeout,
-            tls=settings.docreader_tls,
-            token=settings.docreader_auth_token,
-            engine=settings.docreader_engine,
+            timeout=getattr(settings, "docreader_timeout", 1800.0),
+            tls=getattr(settings, "docreader_tls", False),
+            token=getattr(settings, "docreader_auth_token", ""),
+            engine=chosen_engine,
         )
 
     sha256 = hashlib.sha256(content).hexdigest()
@@ -174,4 +266,8 @@ def parse_document_bytes(
         return _parse_docx_local(content, sha256)
     if ext in {".xlsx", ".xlsm"}:
         return _parse_xlsx_local(content, sha256)
+    if ext in {".html", ".htm"}:
+        return _parse_html_local(content, sha256)
+    if ext in _IMAGE_MIME_BY_EXT:
+        return _parse_image_local(content, filename=filename, ext=ext, sha256=sha256)
     raise UnsupportedFormatError(f"unsupported file extension: {ext or '<none>'}")

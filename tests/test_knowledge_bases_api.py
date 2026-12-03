@@ -132,6 +132,9 @@ def test_vector_search_scopes_hits_and_rejects_cross_base(monkeypatch):
 
 def test_non_admin_cannot_read_or_create():
     client, engine = make_client(Role.viewer)
+    with Session(engine) as session:
+        session.add(KnowledgeBase(id="kb1", name="one", created_by="admin"))
+        session.commit()
     assert client.post("/knowledge-bases", json={"name": "x"}).status_code == 403
     assert client.get("/knowledge-bases").json() == []
     assert client.get("/knowledge-bases/kb1/sources").status_code == 403
@@ -139,15 +142,20 @@ def test_non_admin_cannot_read_or_create():
     assert client.get("/knowledge-bases/kb1/search?q=text").status_code == 403
     assert client.get("/knowledge-bases/kb1/sources/source1/chunks").status_code == 403
     with Session(engine) as session:
-        assert session.scalar(select(KnowledgeBase)) is None
+        assert len(session.scalars(select(KnowledgeBase)).all()) == 1
     client.close()
     engine.dispose()
 
     uploader_client, uploader_engine = make_client(Role.uploader)
+    with Session(uploader_engine) as session:
+        session.add(KnowledgeBase(id="kb1", name="one", created_by="admin"))
+        session.commit()
     created = uploader_client.post("/knowledge-bases", json={"name": "uploader-kb"})
     assert created.status_code == 201
     assert uploader_client.get("/knowledge-bases").json() == [created.json()]
     assert uploader_client.get("/knowledge-bases/kb1/sources").status_code == 403
+    own_kb_id = created.json()["id"]
+    assert uploader_client.get(f"/knowledge-bases/{own_kb_id}/sources").status_code == 200
     uploader_client.close()
     uploader_engine.dispose()
 

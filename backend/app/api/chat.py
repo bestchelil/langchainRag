@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,6 +33,12 @@ class CreateSessionRequest(BaseModel):
 
 class SendMessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
+
+
+class UpdateSessionRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    knowledge_base_ids: list[str] | None = None
+    agent_mode: str | None = Field(default=None, pattern="^(react|rag)$")
 
 
 def _authorize_kbs(session: Session, user: User, kb_ids: list[str]) -> list[str]:
@@ -62,7 +68,7 @@ def get_agent_model_fn(
     model = create_model(settings=settings)
 
     def _invoke(messages: list[dict[str, str]]) -> str:
-        lc_msgs = []
+        lc_msgs: list[BaseMessage] = []
         for m in messages:
             role = m["role"]
             if role == "system":
@@ -103,6 +109,8 @@ def create_session(
         "title": chat_sess.title,
         "knowledge_base_ids": chat_sess.knowledge_base_ids,
         "agent_mode": chat_sess.agent_mode,
+        "created_at": chat_sess.created_at.isoformat() if chat_sess.created_at else None,
+        "updated_at": chat_sess.updated_at.isoformat() if chat_sess.updated_at else None,
     }
 
 
@@ -114,7 +122,7 @@ def list_sessions(
     rows = session.scalars(
         select(ChatSession)
         .where(ChatSession.user_id == current_user.id)
-        .order_by(ChatSession.created_at.desc())
+        .order_by(ChatSession.updated_at.desc(), ChatSession.created_at.desc())
     ).all()
     return [
         {
@@ -122,9 +130,57 @@ def list_sessions(
             "title": r.title,
             "knowledge_base_ids": r.knowledge_base_ids,
             "agent_mode": r.agent_mode,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
         }
         for r in rows
     ]
+
+
+@router.patch("/sessions/{session_id}")
+def update_session(
+    session_id: str,
+    payload: UpdateSessionRequest,
+    session: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    chat_sess = session.get(ChatSession, session_id)
+    if chat_sess is None or chat_sess.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if payload.title is not None:
+        title = payload.title.strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="会话标题不能为空")
+        chat_sess.title = title
+    if payload.knowledge_base_ids is not None:
+        chat_sess.knowledge_base_ids = _authorize_kbs(
+            session, current_user, payload.knowledge_base_ids
+        )
+    if payload.agent_mode is not None:
+        chat_sess.agent_mode = payload.agent_mode
+    session.commit()
+    session.refresh(chat_sess)
+    return {
+        "id": chat_sess.id,
+        "title": chat_sess.title,
+        "knowledge_base_ids": chat_sess.knowledge_base_ids,
+        "agent_mode": chat_sess.agent_mode,
+        "created_at": chat_sess.created_at.isoformat() if chat_sess.created_at else None,
+        "updated_at": chat_sess.updated_at.isoformat() if chat_sess.updated_at else None,
+    }
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+def delete_session(
+    session_id: str,
+    session: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    chat_sess = session.get(ChatSession, session_id)
+    if chat_sess is None or chat_sess.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    session.delete(chat_sess)
+    session.commit()
 
 
 @router.get("/sessions/{session_id}/messages")
@@ -149,6 +205,7 @@ def list_messages(
             "thinking_trace": m.thinking_trace,
             "tool_calls": m.tool_calls,
             "citations": m.citations,
+            "created_at": m.created_at.isoformat() if m.created_at else None,
         }
         for m in rows
     ]
@@ -184,7 +241,11 @@ def send_message_sse(
     session.add(user_msg)
     session.commit()
 
-    tools = build_kb_tools(session, knowledge_base_ids=list(chat_sess.knowledge_base_ids or []))
+    tools = build_kb_tools(
+        session,
+        knowledge_base_ids=list(chat_sess.knowledge_base_ids or []),
+        settings=settings,
+    )
 
     def event_stream() -> Iterator[str]:
         for ev in stream_react_agent(

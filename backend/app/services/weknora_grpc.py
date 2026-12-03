@@ -79,3 +79,50 @@ def parse_file(
         timeout=timeout, tls=tls, token=token, max_file_bytes=max_file_bytes,
         engine=engine,
     )
+
+
+def preprocess_image(
+    address: str,
+    image_data: bytes,
+    *,
+    protocol: ModuleType,
+    timeout: float = 30,
+    tls: bool = False,
+    token: str = "",
+    max_image_bytes: int = 20 * 1024 * 1024,
+) -> bytes:
+    """Call WeKnora DocReader.PreprocessImage RPC for OCR/orientation preprocessing."""
+    import grpc
+
+    if not address.strip() or timeout <= 0 or max_image_bytes <= 0:
+        raise ValueError("address, positive timeout and size limit are required")
+    if token and not tls:
+        raise ValueError("docreader token requires TLS")
+    if not isinstance(image_data, bytes) or not image_data or len(image_data) > max_image_bytes:
+        raise ValueError("image is empty or exceeds configured limit")
+
+    req_cls = getattr(protocol, "PreprocessImageRequest", None)
+    resp_cls = getattr(protocol, "PreprocessImageResponse", None)
+    if req_cls is None or resp_cls is None:
+        raise ValueError("docreader protocol does not define PreprocessImage")
+
+    request = req_cls(image_data=image_data)
+    options = [
+        ("grpc.max_send_message_length", max_image_bytes + 1024 * 1024),
+        ("grpc.max_receive_message_length", max_image_bytes + 1024 * 1024),
+    ]
+    channel = (
+        grpc.secure_channel(address, grpc.ssl_channel_credentials(), options=options)
+        if tls
+        else grpc.insecure_channel(address, options=options)
+    )
+    with channel:
+        call = channel.unary_unary(
+            "/docreader.DocReader/PreprocessImage",
+            request_serializer=lambda msg: msg.SerializeToString(),
+            response_deserializer=resp_cls.FromString,
+        )
+        metadata = (("authorization", f"Bearer {token}"),) if token else ()
+        response = call(request, timeout=timeout, metadata=metadata)
+        processed = getattr(response, "processed_image", b"")
+        return bytes(processed) if processed else image_data

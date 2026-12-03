@@ -36,7 +36,7 @@ def _reply_with_agent(
 ) -> dict[str, Any]:
     if session.get(KnowledgeBase, kb_id) is None:
         raise HTTPException(status_code=404, detail="知识库不存在")
-    tools = build_kb_tools(session, knowledge_base_ids=[kb_id])
+    tools = build_kb_tools(session, knowledge_base_ids=[kb_id], settings=settings)
     res = run_react_agent(
         question,
         tools=tools,

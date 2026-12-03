@@ -7,12 +7,28 @@ from sqlalchemy.orm import Session
 
 from backend.app.rate_limit import limiter
 from backend.app.schema import ApiResponse, TokenOut
-from backend.app.security import create_access_token, verify_password
+from backend.app.security import create_access_token, get_current_user, verify_password
 from backend.app.services.audit import record_audit
 from backend.db.models import User
 from backend.db.session import get_db
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.get("/me")
+def read_current_user(current_user: User = Depends(get_current_user)):
+    """返回当前登录用户基本信息与权限角色。"""
+    return ApiResponse(
+        data={
+            "user": {
+                "id": current_user.id,
+                "username": current_user.username,
+                "role": current_user.role.value,
+                "tenant_id": current_user.tenant_id,
+                "disabled": current_user.disabled,
+            }
+        }
+    )
 
 
 @router.post("/token", response_model=ApiResponse[TokenOut])

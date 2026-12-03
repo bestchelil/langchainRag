@@ -1,0 +1,56 @@
+.wk-popover .t-popup__content {
+  padding: 0;
+  border-radius: var(--app-radius-xl);
+  background: var(--td-bg-color-container);
+  border: 0.5px solid var(--td-component-stroke);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.03),
+    0 2px 4px rgba(0, 0, 0, 0.04),
+    0 8px 24px rgba(0, 0, 0, 0.1);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  overflow: hidden;
+}
+
+:root[theme-mode="dark"] .wk-popover .t-popup__content {
+  background: rgba(36, 36, 36, 0.92);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.t-select__dropdown.wk-popover .t-popup__content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.wk-popover.wk-popover--form .t-popup__content {
+  padding: 14px 16px;
+  min-width: 300px;
+  max-width: min(392px, calc(100vw - 24px));
+  max-height: min(480px, calc(100vh - 96px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.t-select-option.t-is-selected:not(.t-is-disabled),
+.t-select-option.t-is-selected:not(.t-is-disabled):hover {
+  background-color: var(--app-selection-bg);
+  color: var(--td-text-color-primary);
+  font-weight: 500;
+}
+
+.t-select-option.t-is-selected:not(.t-is-disabled):not(:has(.t-checkbox))::after {
+  content: '';
+  flex: 0 0 auto;
+  width: 5px;
+  height: 9px;
+  margin-left: auto;
+  margin-right: 2px;
+  color: var(--td-brand-color);
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.t-select-option.t-is-selected:not(.t-is-disabled):not(:has(.t-checkbox)) {
+  gap: 8px;
+}

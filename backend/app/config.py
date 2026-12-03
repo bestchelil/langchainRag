@@ -148,6 +148,16 @@ class Settings(BaseSettings):
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
     mmr_lambda: float = 0.7
 
+    # —— 知识库统一入库 / 资产 / VLM / 自动化开关 ——
+    kb_asset_dir: Path = BACKEND_ROOT / "data" / "kb_assets"
+    kb_max_upload_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=50 * 1024 * 1024)
+    kb_vlm_enabled: bool = False
+    kb_vlm_base_url: str = ""
+    kb_vlm_api_key: str = ""
+    kb_vlm_model: str = ""
+    kb_default_graph_enabled: bool = False
+    kb_default_wiki_enabled: bool = False
+
     # —— Agent & 沙箱 ——
     agent_max_steps: int = 8
     web_search_enabled: bool = False
@@ -168,7 +178,7 @@ class Settings(BaseSettings):
         extra="forbid",  # 未知键立刻报错，而不是被静默忽略
     )
 
-    @field_validator("upload_path")
+    @field_validator("upload_path", "kb_asset_dir")
     @classmethod
     def resolve_upload_path(cls, value: Path) -> Path:
         """把相对路径锚定到 BACKEND_ROOT，绝对路径原样保留。"""

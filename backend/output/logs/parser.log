@@ -1,0 +1,5 @@
+2026-12-03 23:50:34,747 [INFO] backend.pdfchain.services.table_merge: 跨页表格合并: element_000001 (p1) <- element_000002 (p2)
+2026-12-03 23:53:19,323 [INFO] backend.pdfchain.services.table_merge: 跨页表格合并: element_000001 (p1) <- element_000002 (p2)
+2026-12-03 23:55:17,130 [INFO] backend.pdfchain.services.table_merge: 跨页表格合并: element_000001 (p1) <- element_000002 (p2)
+2026-12-04 00:45:03,658 [INFO] backend.pdfchain.services.table_merge: 跨页表格合并: element_000001 (p1) <- element_000002 (p2)
+2026-12-04 00:49:17,937 [INFO] backend.pdfchain.services.table_merge: 跨页表格合并: element_000001 (p1) <- element_000002 (p2)

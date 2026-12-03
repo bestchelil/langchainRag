@@ -121,6 +121,7 @@ def save_upload(
     upload_path.mkdir(parents=True, exist_ok=True)
     stored_path = upload_path / f"{uuid4().hex}.{ext}"
 
+    content_hash: str | None = None
     try:
         # 流式写入：边读边写边累计，超过上限立即中断并清理。
         digest = hashlib.sha256()
@@ -166,11 +167,12 @@ def save_upload(
     except IntegrityError:
         session.rollback()
         stored_path.unlink(missing_ok=True)
-        existing = session.scalar(
-            select(TechnicalDocument.id).where(TechnicalDocument.content_hash == content_hash)
-        )
-        if existing is not None:
-            raise DuplicateFile(existing) from None
+        if content_hash is not None:
+            existing = session.scalar(
+                select(TechnicalDocument.id).where(TechnicalDocument.content_hash == content_hash)
+            )
+            if existing is not None:
+                raise DuplicateFile(existing) from None
         raise
     except Exception:
         session.rollback()

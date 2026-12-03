@@ -7,10 +7,14 @@ import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from backend.app.services.ingestion.pipeline import populate_source_chunks_from_parsed
+from backend.app.services.ingestion.unified_parser import parse_document_bytes
 from backend.db.connector_models import DataSourceConnector, SyncJob
 from backend.db.knowledge_models import KnowledgeChunk, KnowledgeSource
 
@@ -59,11 +63,30 @@ def sync_connector(
     *,
     connector: DataSourceConnector,
     impl: BaseConnector,
+    settings: Any = None,
+    asset_root: Path | None = None,
 ) -> SyncJob:
     """Incrementally sync items from `impl` into KnowledgeSource/KnowledgeChunk."""
     job = SyncJob(connector_id=connector.id, status="running")
     session.add(job)
     session.flush()
+
+    active_settings = settings if settings is not None else SimpleNamespace(
+        docreader_address="",
+        docreader_proto_dir="",
+        docreader_engine="builtin",
+        docreader_timeout=1800.0,
+        docreader_tls=False,
+        docreader_auth_token="",
+        parent_chunk_size=1200,
+        parent_chunk_overlap=0,
+        child_chunk_size=250,
+        child_chunk_overlap=50,
+        kb_vlm_enabled=False,
+    )
+    active_asset_root = asset_root or getattr(
+        active_settings, "kb_asset_dir", Path("data/kb_assets")
+    )
 
     try:
         items = impl.list_items()
@@ -79,10 +102,18 @@ def sync_connector(
             seen_ext.add(item.external_id)
             sha256 = hashlib.sha256(item.content).hexdigest()
             existing = by_ext.get(item.external_id)
-            if existing is not None and existing.source_sha256 == sha256:
+            if (
+                existing is not None
+                and existing.source_sha256 == sha256
+                and existing.status == "ready"
+            ):
                 continue
 
-            text = item.content.decode("utf-8", errors="replace")
+            parsed = parse_document_bytes(
+                item.content,
+                filename=item.filename,
+                settings=active_settings,
+            )
             if existing is None:
                 src = KnowledgeSource(
                     knowledge_base_id=connector.knowledge_base_id,
@@ -92,34 +123,30 @@ def sync_connector(
                     source_type="connector",
                     connector_id=connector.id,
                     external_id=item.external_id,
-                    status="ready",
+                    status="processing",
                 )
                 session.add(src)
                 session.flush()
-                session.add(
-                    KnowledgeChunk(
-                        source_id=src.id,
-                        sequence=0,
-                        start_offset=0,
-                        end_offset=len(text),
-                        content=text,
-                        locators=[],
-                    )
-                )
                 job.added_count += 1
             else:
-                existing.source_sha256 = sha256
-                existing.filename = item.filename
-                chunk = session.scalar(
-                    select(KnowledgeChunk).where(
-                        KnowledgeChunk.source_id == existing.id,
-                        KnowledgeChunk.sequence == 0,
-                    )
-                )
-                if chunk is not None:
-                    chunk.content = text
-                    chunk.end_offset = len(text)
+                src = existing
+                src.source_sha256 = sha256
+                src.filename = item.filename
+                src.status = "processing"
+                session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
+                session.flush()
                 job.updated_count += 1
+
+            populate_source_chunks_from_parsed(
+                session,
+                src=src,
+                knowledge_base_id=connector.knowledge_base_id,
+                filename=item.filename,
+                parsed=parsed,
+                settings=active_settings,
+                asset_root=active_asset_root,
+            )
+            src.status = "ready"
 
         for ext_id, row in by_ext.items():
             if ext_id not in seen_ext:
@@ -138,5 +165,8 @@ def sync_connector(
 def build_connector_from_model(connector: DataSourceConnector) -> BaseConnector:
     cfg = json.loads(connector.config_json or "{}")
     if connector.connector_type == "local_dir":
+        exts = cfg.get("extensions")
+        if isinstance(exts, list) and all(isinstance(e, str) and e.startswith(".") for e in exts):
+            return LocalDirConnector(Path(str(cfg.get("path", ""))), extensions=tuple(exts))
         return LocalDirConnector(Path(str(cfg.get("path", ""))))
     raise ValueError(f"Unsupported connector_type: {connector.connector_type}")

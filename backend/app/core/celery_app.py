@@ -19,7 +19,10 @@ def make_celery() -> Celery:
         "backend",
         broker=settings.celery_broker_url,
         backend=settings.celery_result_backend,
-        include=["backend.app.services.pipeline"],  # worker 启动时导入并注册任务
+        include=[
+            "backend.app.services.pipeline",
+            "backend.app.services.kb_pipeline",
+        ],  # worker 启动时导入并注册任务
     )
 
     app.conf.update(

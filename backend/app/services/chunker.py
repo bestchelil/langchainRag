@@ -421,3 +421,250 @@ def chunk_blocks(
         parent_seq += 1
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# Structure-protected span splitting (ported from WeKnora docreader/splitter)
+# ---------------------------------------------------------------------------
+
+_PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"```[^\n]*\n[\s\S]*?```"),  # fenced code block
+    re.compile(r"\$\$[\s\S]*?\$\$"),  # display math formula
+    re.compile(r"!\[[^\]]*\]\([^)]+\)"),  # markdown image
+    re.compile(r"\[[^\]]+\]\([^)]+\)"),  # markdown link
+    re.compile(r"(?:^[ \t]*\|[^\n]*\|[ \t]*(?:\r?\n|$)){2,}", re.MULTILINE),  # table block
+)
+_HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+
+
+@dataclass(frozen=True)
+class SpanChunk:
+    """Split segment retaining exact [start, end) offsets and heading context."""
+
+    seq: int
+    start: int
+    end: int
+    content: str
+    token_count: int
+    heading_path: str = ""
+
+
+@dataclass(frozen=True)
+class ParentSpanChunk:
+    """Two-level parent span containing exact child spans."""
+
+    seq: int
+    start: int
+    end: int
+    content: str
+    token_count: int
+    heading_path: str
+    children: tuple[SpanChunk, ...]
+
+
+def format_context_header(filename: str, heading_path: str = "") -> str:
+    """Build WeKnora-style ContextHeader used for embedding/BM25 enrichment."""
+    name = _path_name_only(filename)
+    if heading_path:
+        return f"[{name} | {heading_path}]"
+    return f"[{name}]" if name else ""
+
+
+def _path_name_only(filename: str) -> str:
+    return filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
+
+
+def _protected_ranges(text: str, max_len: int) -> list[tuple[int, int]]:
+    """Return sorted non-overlapping protected spans fitting within max_len."""
+    raw: list[tuple[int, int]] = []
+    for pat in _PROTECTED_PATTERNS:
+        for m in pat.finditer(text):
+            if 0 < m.end() - m.start() <= max_len:
+                raw.append((m.start(), m.end()))
+    raw.sort(key=lambda r: (r[0], -r[1]))
+    merged: list[tuple[int, int]] = []
+    cursor = -1
+    for start, end in raw:
+        if start >= cursor:
+            merged.append((start, end))
+            cursor = end
+    return merged
+
+
+def _split_segment_with_offsets(
+    text: str, base_offset: int, chunk_size: int
+) -> list[tuple[int, int]]:
+    """Split a non-protected [base_offset, ...) string along natural boundaries."""
+    if len(text) <= chunk_size:
+        return [(base_offset, base_offset + len(text))]
+
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    n = len(text)
+    min_cut = max(1, chunk_size // 3)
+    while pos < n:
+        limit = min(n, pos + chunk_size)
+        if limit == n:
+            ranges.append((base_offset + pos, base_offset + n))
+            break
+        cut = -1
+        for sep in _SEPARATORS:
+            found = text.rfind(sep, pos + min_cut, limit + 1)
+            if found != -1:
+                cut = found + len(sep)
+                break
+        if cut <= pos:
+            cut = limit
+        ranges.append((base_offset + pos, base_offset + cut))
+        pos = cut
+    return ranges
+
+
+def _build_heading_index(text: str) -> list[tuple[int, str]]:
+    """Map character offsets to active Markdown heading breadcrumbs (H1 > H2 > H3)."""
+    stack: list[tuple[int, str]] = []
+    index: list[tuple[int, str]] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        m = _HEADING_LINE_RE.match(line.rstrip("\r\n"))
+        if m:
+            lvl = len(m.group(1))
+            title = m.group(2).strip()
+            while stack and stack[-1][0] >= lvl:
+                stack.pop()
+            stack.append((lvl, title))
+            index.append((pos, " > ".join(item[1] for item in stack)))
+        pos += len(line)
+    return index
+
+
+def _heading_at(index: list[tuple[int, str]], offset: int) -> str:
+    active = ""
+    for pos, path in index:
+        if pos <= offset:
+            active = path
+        else:
+            break
+    return active
+
+
+def split_protected_spans(
+    text: str,
+    *,
+    chunk_size: int,
+    overlap: int = 0,
+    base_offset: int = 0,
+    heading_index: list[tuple[int, str]] | None = None,
+) -> list[SpanChunk]:
+    """Split markdown while preserving protected elements and exact string offsets."""
+    if not text:
+        return []
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    overlap = max(0, min(overlap, chunk_size - 1))
+
+    h_idx = heading_index if heading_index is not None else _build_heading_index(text)
+    protected = _protected_ranges(text, chunk_size)
+
+    atoms: list[tuple[int, int]] = []
+    cursor = 0
+    for p_start, p_end in protected:
+        if p_start > cursor:
+            atoms.extend(
+                _split_segment_with_offsets(text[cursor:p_start], cursor, chunk_size)
+            )
+        atoms.append((p_start, p_end))
+        cursor = p_end
+    if cursor < len(text):
+        atoms.extend(_split_segment_with_offsets(text[cursor:], cursor, chunk_size))
+
+    windows: list[tuple[int, int]] = []
+    cur_atoms: list[tuple[int, int]] = []
+    cur_len = 0
+    for a_start, a_end in atoms:
+        a_len = a_end - a_start
+        if cur_atoms and cur_len + a_len > chunk_size:
+            windows.append((cur_atoms[0][0], cur_atoms[-1][1]))
+            while cur_atoms and (cur_len > overlap or cur_len + a_len > chunk_size):
+                dropped = cur_atoms.pop(0)
+                cur_len -= dropped[1] - dropped[0]
+        cur_atoms.append((a_start, a_end))
+        cur_len += a_len
+    if cur_atoms:
+        windows.append((cur_atoms[0][0], cur_atoms[-1][1]))
+
+    chunks: list[SpanChunk] = []
+    seq = 0
+    for w_start, w_end in windows:
+        snippet = text[w_start:w_end]
+        if not snippet.strip():
+            continue
+        # Trim outer whitespace while keeping exact offset correspondence.
+        leading = len(snippet) - len(snippet.lstrip())
+        trailing = len(snippet) - len(snippet.rstrip())
+        adj_start = w_start + leading
+        adj_end = w_end - trailing
+        clean = text[adj_start:adj_end]
+        abs_start = base_offset + adj_start
+        abs_end = base_offset + adj_end
+        chunks.append(
+            SpanChunk(
+                seq=seq,
+                start=abs_start,
+                end=abs_end,
+                content=clean,
+                token_count=estimate_tokens(clean),
+                heading_path=_heading_at(h_idx, abs_start),
+            )
+        )
+        seq += 1
+    return chunks
+
+
+def chunk_parent_child_spans(
+    text: str,
+    *,
+    parent_size: int = 1200,
+    parent_overlap: int = 0,
+    child_size: int = 250,
+    child_overlap: int = 50,
+) -> list[ParentSpanChunk]:
+    """Two-level structure-protected split preserving exact global character offsets."""
+    heading_index = _build_heading_index(text)
+    parents = split_protected_spans(
+        text, chunk_size=parent_size, overlap=parent_overlap, heading_index=heading_index
+    )
+    result: list[ParentSpanChunk] = []
+    child_seq = 0
+    for parent in parents:
+        raw_children = split_protected_spans(
+            parent.content,
+            chunk_size=child_size,
+            overlap=child_overlap,
+            base_offset=parent.start,
+            heading_index=heading_index,
+        )
+        children = tuple(
+            SpanChunk(
+                seq=child_seq + idx,
+                start=c.start,
+                end=c.end,
+                content=c.content,
+                token_count=c.token_count,
+                heading_path=c.heading_path or parent.heading_path,
+            )
+            for idx, c in enumerate(raw_children)
+        )
+        child_seq += len(children)
+        result.append(
+            ParentSpanChunk(
+                seq=parent.seq,
+                start=parent.start,
+                end=parent.end,
+                content=parent.content,
+                token_count=parent.token_count,
+                heading_path=parent.heading_path,
+                children=children,
+            )
+        )
+    return result

@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import EmptyState from "@/components/EmptyState.vue";
+import SourceLocation from "@/components/SourceLocation.vue";
+import type { AskResponse, ChatCitation } from "@/types/api";
+import { relationExpansion } from "@/utils/sourceMetadata";
+
+const props = defineProps<{
+  visible: boolean;
+  citations?: ChatCitation[];
+  askResult?: AskResponse | null;
+}>();
+
+const emit = defineEmits<{ close: [] }>();
+
+const parentBlocks = computed(() => {
+  const blocks = props.askResult?.context_blocks ?? [];
+  const normal: typeof blocks = [];
+  const related: Array<{
+    block: (typeof blocks)[number];
+    relation: NonNullable<ReturnType<typeof relationExpansion>>;
+  }> = [];
+  for (const b of blocks) {
+    const rel = relationExpansion(b.source_metadata);
+    if (rel) related.push({ block: b, relation: rel });
+    else normal.push(b);
+  }
+  return { normal, related };
+});
+</script>
+
+<template>
+  <aside v-if="visible" class="ref-drawer">
+    <div class="ref-head">
+      <strong>引用出处与检索上下文</strong>
+      <t-button variant="text" size="small" shape="square" @click="emit('close')">
+        <t-icon name="close" size="16px" />
+      </t-button>
+    </div>
+
+    <div class="ref-body">
+      <!-- /api/ask 的结构化上下文（父块 / 关系扩展 / 命中子块） -->
+      <template v-if="askResult">
+        <div class="ref-section">
+          <h4>命中父块 ({{ parentBlocks.normal.length }}) · {{ askResult.context_chars }}/{{ askResult.budget_chars }} 字符</h4>
+          <div v-for="(blk, i) in parentBlocks.normal" :key="i" class="ref-card">
+            <div class="ref-card-head">
+              <strong>{{ blk.filename ?? "关联文档" }} · 父块 #{{ blk.parent_seq + 1 }}</strong>
+              <t-tag v-if="blk.truncated" size="small" theme="warning" variant="light">已截断</t-tag>
+            </div>
+            <SourceLocation :location="blk" />
+            <p>{{ blk.content }}</p>
+          </div>
+        </div>
+
+        <div v-if="parentBlocks.related.length" class="ref-section">
+          <h4>关系补充上下文 ({{ parentBlocks.related.length }})</h4>
+          <div v-for="({ block, relation }, i) in parentBlocks.related" :key="i" class="ref-card">
+            <div class="ref-card-head">
+              <strong>{{ block.filename ?? "关联文档" }} · 相关子块 #{{ relation.relatedChildSeq + 1 }}</strong>
+              <t-tag v-if="relation.edge" size="small" variant="outline">{{ relation.edge.kind }}</t-tag>
+            </div>
+            <SourceLocation :location="block" />
+            <p>{{ block.content }}</p>
+          </div>
+        </div>
+
+        <div class="ref-section">
+          <h4>命中子块 ({{ askResult.sources.length }})</h4>
+          <div v-for="(src, i) in askResult.sources" :key="i" class="ref-card">
+            <div class="ref-card-head">
+              <strong>#{{ src.rank }} {{ src.filename ?? "关联文档" }}</strong>
+              <t-tag size="small" theme="primary" variant="light">RRF {{ src.rrf_score.toFixed(4) }}</t-tag>
+            </div>
+            <div class="score-line">
+              <span>父块 #{{ src.parent_seq + 1 }} · 子块 #{{ src.seq + 1 }}</span>
+              <span v-if="src.dense_score != null">向量 {{ src.dense_score.toFixed(3) }}</span>
+              <span v-if="src.sparse_score != null">BM25 {{ src.sparse_score.toFixed(2) }}</span>
+            </div>
+            <SourceLocation :location="src" />
+            <p>{{ src.content }}</p>
+          </div>
+        </div>
+      </template>
+
+      <!-- ReAct Agent 引用的 Citations -->
+      <template v-else-if="citations && citations.length">
+        <div class="ref-section">
+          <h4>Agent 检索引用 ({{ citations.length }})</h4>
+          <div v-for="(c, i) in citations" :key="i" class="ref-card">
+            <div class="ref-card-head">
+              <strong>{{ c.filename || c.chunk_id }}</strong>
+              <t-tag v-if="c.page" size="small" theme="primary" variant="light">第 {{ c.page }} 页</t-tag>
+            </div>
+            <p v-if="c.content">{{ c.content }}</p>
+            <div class="chunk-id">chunk_id: {{ c.chunk_id }}</div>
+          </div>
+        </div>
+      </template>
+
+      <EmptyState v-else icon="book" title="暂无引用出处" description="点击任意一条助手回答即可在此查看它的来源证据" />
+    </div>
+  </aside>
+</template>
+
+<style scoped lang="less">
+.ref-drawer {
+  width: 380px;
+  flex-shrink: 0;
+  height: 100%;
+  border-left: 1px solid var(--td-component-stroke);
+  background: var(--td-bg-color-sidebar);
+  display: flex;
+  flex-direction: column;
+}
+.ref-head {
+  height: var(--app-chat-header-height, 44px);
+  padding: 0 14px 0 18px;
+  border-bottom: 1px solid var(--td-component-stroke);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13.5px;
+}
+.ref-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ref-section h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--td-text-color-secondary);
+}
+.ref-card {
+  padding: 10px 12px;
+  border-radius: var(--app-radius-md);
+  background: var(--td-bg-color-container);
+  border: 1px solid var(--td-component-stroke);
+  margin-bottom: 8px;
+  p {
+    margin: 6px 0 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: var(--td-text-color-secondary);
+    white-space: pre-wrap;
+  }
+}
+.ref-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.score-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--td-text-color-placeholder);
+}
+.chunk-id {
+  margin-top: 4px;
+  font-size: 11px;
+  font-family: var(--app-font-family-mono);
+  color: var(--td-text-color-placeholder);
+}
+</style>

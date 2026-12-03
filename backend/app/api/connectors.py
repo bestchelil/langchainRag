@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.config import Settings, get_settings
 from backend.app.security import require_kb_role
 from backend.app.services.connectors.base import build_connector_from_model, sync_connector
-from backend.db.connector_models import DataSourceConnector
+from backend.db.connector_models import DataSourceConnector, SyncJob
 from backend.db.knowledge_models import KbRole
 from backend.db.models import User
 from backend.db.session import get_db
@@ -84,6 +85,7 @@ def trigger_sync(
     connector_id: str,
     session: Session = Depends(get_db),
     _: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
+    settings: Settings = Depends(get_settings),
 ):
     conn = session.get(DataSourceConnector, connector_id)
     if conn is None or conn.knowledge_base_id != knowledge_base_id:
@@ -92,7 +94,7 @@ def trigger_sync(
         impl = build_connector_from_model(conn)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
-    job = sync_connector(session, connector=conn, impl=impl)
+    job = sync_connector(session, connector=conn, impl=impl, settings=settings)
     session.commit()
     return {
         "job_id": job.id,
@@ -102,3 +104,47 @@ def trigger_sync(
         "deleted_count": job.deleted_count,
         "error_message": job.error_message,
     }
+
+
+@router.get("/{connector_id}/jobs")
+def list_connector_jobs(
+    knowledge_base_id: str,
+    connector_id: str,
+    session: Session = Depends(get_db),
+    _: User = Depends(require_kb_role(KbRole.owner, KbRole.editor, KbRole.viewer)),
+):
+    conn = session.get(DataSourceConnector, connector_id)
+    if conn is None or conn.knowledge_base_id != knowledge_base_id:
+        raise HTTPException(status_code=404, detail="连接器不存在")
+    rows = session.scalars(
+        select(SyncJob)
+        .where(SyncJob.connector_id == connector_id)
+        .order_by(SyncJob.created_at.desc())
+        .limit(20)
+    ).all()
+    return [
+        {
+            "id": j.id,
+            "status": j.status,
+            "added_count": j.added_count,
+            "updated_count": j.updated_count,
+            "deleted_count": j.deleted_count,
+            "error_message": j.error_message,
+            "created_at": j.created_at.isoformat() if j.created_at else None,
+        }
+        for j in rows
+    ]
+
+
+@router.delete("/{connector_id}", status_code=204)
+def delete_connector(
+    knowledge_base_id: str,
+    connector_id: str,
+    session: Session = Depends(get_db),
+    _: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
+):
+    conn = session.get(DataSourceConnector, connector_id)
+    if conn is None or conn.knowledge_base_id != knowledge_base_id:
+        raise HTTPException(status_code=404, detail="连接器不存在")
+    session.delete(conn)
+    session.commit()

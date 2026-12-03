@@ -3,10 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="技术文档知识库与文档处理平台" />
-    <title>技术文档知识库 · 文档管理</title>
+    <meta name="description" content="WeKnora · 技术文档理解与语义检索知识库平台" />
+    <title>WeKnora · 技术文档知识库</title>
   </head>
   <body>
+    <script>
+      (function () {
+        var t = localStorage.getItem("WeKnora_theme") || "light";
+        if (t === "system") {
+          t = window.matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("theme-mode", t);
+        var bg = t === "dark" ? "#181818" : "#eee";
+        document.documentElement.style.background = bg;
+        document.documentElement.style.minHeight = "100%";
+        document.documentElement.style.colorScheme = t === "dark" ? "dark" : "light";
+        document.body.style.background = bg;
+        document.body.style.minHeight = "100%";
+      })();
+    </script>
+    <!-- 离线部署兼容：提前本地加载 tdesign-icons SVG sprite -->
+    <script src="%BASE_URL%tdesign-icons/0.4.1/fonts/index.js"></script>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

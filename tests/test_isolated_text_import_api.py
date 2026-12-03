@@ -7,7 +7,12 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.api.knowledge_bases import router
 from backend.app.security import get_current_user
-from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
+from backend.db.knowledge_models import (
+    KnowledgeBase,
+    KnowledgeBaseMember,
+    KnowledgeChunk,
+    KnowledgeSource,
+)
 from backend.db.models import Role, User
 from backend.db.session import get_db
 
@@ -17,7 +22,12 @@ def setup():
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
-    for table in (KnowledgeBase.__table__, KnowledgeSource.__table__, KnowledgeChunk.__table__):
+    for table in (
+        KnowledgeBase.__table__,
+        KnowledgeBaseMember.__table__,
+        KnowledgeSource.__table__,
+        KnowledgeChunk.__table__,
+    ):
         table.create(engine)
     with Session(engine) as session:
         session.add_all(

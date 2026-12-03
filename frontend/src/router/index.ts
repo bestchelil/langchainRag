@@ -1,52 +1,117 @@
-import { watch } from "vue";
+import { defineComponent, watch } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 
-import { useAuthStore } from "@/modules/auth/store";
-import { modules } from "@/modules/registry";
+import { useAuthStore } from "@/stores/auth";
+import { DEFAULT_LEGACY_KB_ID } from "@/stores/knowledge";
+
+const SettingsRouteOutlet = defineComponent({ name: "SettingsRouteOutlet", render: () => null });
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
-      path: "/login",
-      name: "login",
-      component: () => import("@/modules/auth/views/LoginView.vue"),
-      meta: { public: true, title: "登录" },
+      path: "/",
+      redirect: "/platform/knowledge-bases",
     },
     {
-      path: "/",
-      component: () => import("@/views/LayoutView.vue"),
-      redirect: { name: "documents" },
+      path: "/login",
+      name: "login",
+      component: () => import("@/views/auth/Login.vue"),
+      meta: { requiresAuth: false, title: "登录" },
+    },
+    {
+      path: "/platform",
+      name: "Platform",
+      redirect: "/platform/knowledge-bases",
+      component: () => import("@/views/platform/index.vue"),
+      meta: { requiresAuth: true },
       children: [
-        ...modules.flatMap((module) => module.routes),
-        { path: "knowledge", name: "knowledge", component: () => import("@/modules/knowledge/KnowledgeView.vue"), meta: { title: "知识库查看", adminOnly: true } },
+        {
+          path: "settings",
+          name: "settings",
+          component: SettingsRouteOutlet,
+          meta: { requiresAuth: true, title: "系统设置" },
+        },
+        {
+          path: "knowledge-bases",
+          name: "knowledgeBaseList",
+          component: () => import("@/views/knowledge/KnowledgeBaseList.vue"),
+          meta: { requiresAuth: true, title: "知识库" },
+        },
+        {
+          path: "knowledge-bases/:kbId",
+          name: "knowledgeBaseDetail",
+          component: () => import("@/views/knowledge/KnowledgeBase.vue"),
+          meta: { requiresAuth: true, title: "知识库详情" },
+        },
+        {
+          path: "creatChat",
+          name: "globalCreatChat",
+          component: () => import("@/views/creatChat/creatChat.vue"),
+          meta: { requiresAuth: true, title: "新对话" },
+        },
+        {
+          path: "knowledge-bases/:kbId/creatChat",
+          name: "kbCreatChat",
+          component: () => import("@/views/creatChat/creatChat.vue"),
+          meta: { requiresAuth: true, title: "新对话" },
+        },
+        {
+          path: "chat/:chatid",
+          name: "chat",
+          component: () => import("@/views/chat/index.vue"),
+          meta: { requiresAuth: true, title: "智能对话" },
+        },
       ],
     },
-    { path: "/:pathMatch(.*)*", redirect: "/" },
+    // 旧路由平滑重定向到 WeKnora 对齐路由体系
+    {
+      path: "/documents",
+      redirect: `/platform/knowledge-bases/${DEFAULT_LEGACY_KB_ID}?tab=documents`,
+    },
+    {
+      path: "/chunks",
+      redirect: `/platform/knowledge-bases/${DEFAULT_LEGACY_KB_ID}?tab=chunks`,
+    },
+    { path: "/ask", redirect: "/platform/chat/ask" },
+    { path: "/chat", redirect: "/platform/creatChat" },
+    { path: "/knowledge", redirect: "/platform/knowledge-bases" },
+    { path: "/:pathMatch(.*)*", redirect: "/platform/knowledge-bases" },
   ],
 });
 
-// 无 token 只允许进入登录页；已登录用户访问登录页则跳回工作台。
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore();
-  if (!to.meta.public && !auth.isAuthenticated) return { name: "login", query: { redirect: to.fullPath } };
-  if (to.name === "login" && auth.isAuthenticated) return { name: "documents" };
-  if (to.meta.adminOnly && auth.role !== "admin") return { name: "documents" };
+  const requiresAuth = to.meta.requiresAuth !== false;
+
+  if (requiresAuth && !auth.isAuthenticated) {
+    return { name: "login", query: { redirect: to.fullPath } };
+  }
+  if (auth.isAuthenticated && !auth.user) {
+    await auth.ensureAuthMe();
+  }
+  if (to.name === "login" && auth.isAuthenticated) {
+    return { name: "knowledgeBaseList" };
+  }
   return true;
 });
 
 router.afterEach((to) => {
-  document.title = `${String(to.meta.title ?? "工作台")} · 技术文档知识库`;
+  const title = to.meta.title ? String(to.meta.title) : "工作台";
+  document.title = `${title} · WeKnora 知识库`;
 });
 
 export function watchSession() {
   const auth = useAuthStore();
-  watch(() => auth.isAuthenticated, (valid) => {
-    const current = router.currentRoute.value;
-    if (!valid && !current.meta.public) {
-      void router.replace({ name: "login", query: { redirect: current.fullPath } });
-    }
-  });
+  watch(
+    () => auth.isAuthenticated,
+    (valid) => {
+      const current = router.currentRoute.value;
+      if (!valid && current.meta.requiresAuth !== false) {
+        void router.replace({ name: "login", query: { redirect: current.fullPath } });
+      }
+    },
+  );
 }
 
 export default router;

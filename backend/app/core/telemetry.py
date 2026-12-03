@@ -16,12 +16,18 @@ def setup_telemetry(app: FastAPI, settings: Settings) -> bool:
     if not settings.otel_enabled:
         return False
     try:
-        from opentelemetry import trace
-        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry import trace  # type: ignore[missing-import]
+        from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import (  # type: ignore[missing-import]
+            OTLPSpanExporter,
+        )
+        from opentelemetry.instrumentation.fastapi import (  # type: ignore[missing-import]
+            FastAPIInstrumentor,
+        )
+        from opentelemetry.sdk.resources import Resource  # type: ignore[missing-import]
+        from opentelemetry.sdk.trace import TracerProvider  # type: ignore[missing-import]
+        from opentelemetry.sdk.trace.export import (  # type: ignore[missing-import]
+            BatchSpanProcessor,
+        )
     except ImportError:
         logger.warning("OpenTelemetry packages not installed; skipping instrumentation")
         return False

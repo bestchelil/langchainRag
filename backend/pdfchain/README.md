@@ -47,7 +47,7 @@ coordinates / text_as_html / image_path / metadata` 等）。
 ## 与 langchainRag 现有抽取链的关系
 
 langchainRag 现有 `services/extractor.py`（pypdf 纯文本 + PyMuPDF 版面 Block）走的是
-「PyMuPDF 轻量自研」路线（见 `docs/12-PDF版面解析层技术选型文档.md` 的 A 档选型），
+「PyMuPDF 轻量自研」路线（见 `docs/02-检索架构与PDF结构化/12-PDF版面解析层技术选型文档.md` 的 A 档选型），
 **不引入深度学习模型**。本包提供的是 testdemo01 的 unstructured hi_res 重路线
 （OCR + 版面模型 + 表格结构 + 图片提取 + 大量后处理）。两者路线不同，未合并：本包作为
 独立能力叠加，供需要「与 testdemo01 结果一致」的场景按需调用，不触碰现有 extractor 链路。

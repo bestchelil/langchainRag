@@ -13,8 +13,10 @@ from backend.app.api import (
     chunks,
     connectors,
     documents,
+    graph,
     knowledge_bases,
     mcp_server,
+    wiki,
     wiki_pages,
 )
 from backend.app.config import get_settings
@@ -72,6 +74,8 @@ def create_app() -> FastAPI:
         }
 
     app.include_router(knowledge_bases.router, prefix=settings.api_prefix)
+    app.include_router(graph.router, prefix=settings.api_prefix)
+    app.include_router(wiki.router, prefix=settings.api_prefix)
     app.include_router(wiki_pages.router, prefix=settings.api_prefix)
     app.include_router(connectors.router, prefix=settings.api_prefix)
     app.include_router(chat.router, prefix=settings.api_prefix)

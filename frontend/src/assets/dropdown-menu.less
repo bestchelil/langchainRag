@@ -1,0 +1,62 @@
+@keyframes dropdownSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.card-more-popup {
+  z-index: 99 !important;
+
+  .t-popup__content {
+    padding: 4px !important;
+    margin-top: 4px !important;
+    min-width: 148px;
+    border-radius: var(--app-radius-lg) !important;
+    background: var(--td-bg-color-container) !important;
+    border: 0.5px solid var(--td-component-stroke) !important;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.08) !important;
+    backdrop-filter: blur(20px) saturate(180%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(180%) !important;
+    animation: dropdownSlideIn 0.18s cubic-bezier(0.2, 0, 0, 1) both;
+    overflow: hidden;
+  }
+}
+
+.popup-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.popup-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--td-text-color-primary);
+  font-size: var(--app-text-base);
+  line-height: 20px;
+  border-radius: var(--app-radius-sm);
+  transition: background-color var(--app-motion-fast) ease, color var(--app-motion-fast) ease;
+
+  &:hover {
+    background: var(--td-bg-color-container-hover);
+  }
+
+  &.is-danger {
+    color: var(--td-error-color);
+    &:hover {
+      background: var(--td-error-color-light);
+    }
+  }
+}
