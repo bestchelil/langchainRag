@@ -105,15 +105,26 @@ async function runChatTurn(text: string) {
           messages.value[idx].citations = [...(messages.value[idx].citations ?? []), cit];
           activeCitations.value = messages.value[idx].citations ?? [];
         },
+        onClarification: (payload) => {
+          messages.value[idx].clarifications = payload.options;
+          scrollToBottom();
+        },
         onToken: (delta) => {
           messages.value[idx].content += delta;
           scrollToBottom();
         },
+        onError: (err) => {
+          errorText.value = err.message;
+        },
         onDone: (done) => {
           messages.value[idx].content = done.answer;
+          messages.value[idx].status = done.status;
           messages.value[idx].thinking_trace = done.thinking_trace || null;
           messages.value[idx].tool_calls = done.tool_calls;
           messages.value[idx].citations = done.citations;
+          if (done.clarifications?.length) {
+            messages.value[idx].clarifications = done.clarifications;
+          }
           activeCitations.value = done.citations;
           scrollToBottom();
         },
@@ -227,6 +238,7 @@ onBeforeUnmount(() => {
                 :message="msg"
                 :streaming="streaming && i === messages.length - 1"
                 @open-references="openReferencesFor(msg)"
+                @choose-clarification="runChatTurn"
               />
             </div>
 

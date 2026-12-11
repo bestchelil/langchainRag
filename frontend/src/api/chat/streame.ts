@@ -7,12 +7,16 @@ export interface StreamCallbacks {
   onToolCall?: (payload: ChatToolCall) => void;
   onToolResult?: (payload: { step: number; tool: string; output: Record<string, unknown> }) => void;
   onCitation?: (citation: ChatCitation) => void;
+  onClarification?: (payload: { reason?: string; source?: string; options: string[] }) => void;
   onToken?: (delta: string) => void;
   onDone?: (payload: {
     answer: string;
+    status?: string;
     thinking_trace: string;
     tool_calls: ChatToolCall[];
     citations: ChatCitation[];
+    clarifications?: string[];
+    retrieval_meta?: Record<string, unknown>;
   }) => void;
   onError?: (error: Error) => void;
 }
@@ -71,15 +75,28 @@ export async function streamChatMessage(
         );
       } else if (ev.event === "citation") {
         callbacks.onCitation?.(parsed as unknown as ChatCitation);
+      } else if (ev.event === "clarification") {
+        callbacks.onClarification?.({
+          reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+          source: typeof parsed.source === "string" ? parsed.source : undefined,
+          options: Array.isArray(parsed.options) ? parsed.options.map(String) : [],
+        });
       } else if (ev.event === "token") {
         callbacks.onToken?.(String(parsed.delta ?? ""));
+      } else if (ev.event === "error") {
+        const msg =
+          typeof parsed.message === "string" ? parsed.message : "问答处理出现异常";
+        callbacks.onError?.(new Error(msg));
       } else if (ev.event === "done") {
         callbacks.onDone?.(
           parsed as unknown as {
             answer: string;
+            status?: string;
             thinking_trace: string;
             tool_calls: ChatToolCall[];
             citations: ChatCitation[];
+            clarifications?: string[];
+            retrieval_meta?: Record<string, unknown>;
           },
         );
       }

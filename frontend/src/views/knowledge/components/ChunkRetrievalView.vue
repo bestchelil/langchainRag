@@ -21,6 +21,7 @@ const literalLoading = ref(false);
 
 const vectorEnabled = ref(false);
 const vectorQuery = ref("");
+const vectorMode = ref<"hybrid" | "dense" | "sparse">("hybrid");
 const vectorResults = ref<KnowledgeSearchHit[]>([]);
 const vectorLoading = ref(false);
 
@@ -75,7 +76,13 @@ async function runVector() {
   if (!vectorEnabled.value || !vectorQuery.value.trim()) return;
   vectorLoading.value = true;
   try {
-    vectorResults.value = await searchVector(props.kbId, vectorQuery.value.trim(), 5, true);
+    vectorResults.value = await searchVector(
+      props.kbId,
+      vectorQuery.value.trim(),
+      5,
+      true,
+      vectorMode.value,
+    );
   } catch (err) {
     MessagePlugin.error(err instanceof ApiError ? err.message : "向量检索失败");
   } finally {
@@ -134,11 +141,16 @@ onMounted(async () => {
     <!-- 右栏：向量召回调试 + 字面检索调试 -->
     <section class="panel-stack">
       <div class="panel-card">
-        <h3>向量检索调试（含父块展开）</h3>
+        <h3>混合检索调试（Dense + BM25 + Rerank + 父块展开）</h3>
         <t-checkbox v-model="vectorEnabled" class="opt-in">
-          我了解向量检索可能调用配置的外部 Embedding 服务
+          我了解混合检索可能调用配置的外部 Embedding 与重排服务
         </t-checkbox>
         <div class="search-row">
+          <t-select v-model="vectorMode" style="width: 110px">
+            <t-option value="hybrid" label="混合模式" />
+            <t-option value="dense" label="仅向量" />
+            <t-option value="sparse" label="仅 BM25" />
+          </t-select>
           <t-input
             id="vector-query"
             v-model="vectorQuery"
@@ -146,14 +158,19 @@ onMounted(async () => {
             @enter="runVector"
           />
           <t-button theme="primary" :disabled="!vectorEnabled" :loading="vectorLoading" @click="runVector">
-            向量搜索
+            检索测试
           </t-button>
         </div>
         <div v-if="vectorResults.length" class="hit-list">
           <div v-for="hit in vectorResults" :key="hit.chunk_id" class="hit-item">
             <div class="hit-head">
               <strong>{{ hit.filename }} · #{{ hit.sequence }}</strong>
-              <t-tag size="small" theme="success" variant="light">score {{ hit.score?.toFixed(4) }}</t-tag>
+              <div class="score-tags">
+                <t-tag size="small" theme="success" variant="light">score {{ hit.score?.toFixed(4) }}</t-tag>
+                <t-tag v-if="hit.rrf_score != null" size="small" variant="outline">RRF {{ hit.rrf_score.toFixed(4) }}</t-tag>
+                <t-tag v-if="hit.dense_score != null" size="small" variant="outline">向量 {{ hit.dense_score.toFixed(3) }}</t-tag>
+                <t-tag v-if="hit.sparse_score != null" size="small" variant="outline">BM25 {{ hit.sparse_score.toFixed(2) }}</t-tag>
+              </div>
             </div>
             <p class="chunk-body">{{ hit.content }}</p>
             <details v-if="hit.parent_content" class="parent-box">
@@ -234,6 +251,11 @@ onMounted(async () => {
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 6px;
+}
+.score-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .meta-text {
   font-size: 11.5px;

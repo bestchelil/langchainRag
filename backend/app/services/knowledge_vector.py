@@ -212,30 +212,131 @@ def index_knowledge_base(
     )
 
 
+def rrf_merge_with_details(
+    dense_rows: Sequence[dict],
+    sparse_rows: Sequence[dict],
+    *,
+    rrf_k: int = 60,
+) -> list[dict]:
+    """对已校验的 Dense 与 Sparse 命中列表做 RRF 融合，并保留各路原始分数与排名。
+
+    保留 dense_score/dense_rank/sparse_score/sparse_rank/rrf_score 的原因：
+    1. 供前端引用抽屉与检索调试面板可视化双路打分；
+    2. 供澄清门控（query_gate）识别「双路都排第一（dual_consensus）」的高确信信号。
+    """
+    fused: dict[str, dict] = {}
+    for rank, row in enumerate(dense_rows, start=1):
+        cid = str(row["chunk_id"])
+        entry = fused.setdefault(
+            cid,
+            {
+                **row,
+                "dense_score": None,
+                "dense_rank": None,
+                "sparse_score": None,
+                "sparse_rank": None,
+                "rrf_score": 0.0,
+            },
+        )
+        entry["dense_score"] = float(row["score"])
+        entry["dense_rank"] = rank
+        entry["rrf_score"] += 1.0 / (rrf_k + rank)
+
+    for rank, row in enumerate(sparse_rows, start=1):
+        cid = str(row["chunk_id"])
+        entry = fused.setdefault(
+            cid,
+            {
+                **row,
+                "dense_score": None,
+                "dense_rank": None,
+                "sparse_score": None,
+                "sparse_rank": None,
+                "rrf_score": 0.0,
+            },
+        )
+        entry["sparse_score"] = float(row["score"])
+        entry["sparse_rank"] = rank
+        entry["rrf_score"] += 1.0 / (rrf_k + rank)
+
+    ordered = sorted(fused.values(), key=lambda item: float(item["rrf_score"]), reverse=True)
+    out: list[dict] = []
+    for idx, row in enumerate(ordered, start=1):
+        merged = dict(row)
+        merged["score"] = float(merged["rrf_score"])
+        merged["rank"] = idx
+        out.append(merged)
+    return out
+
+
 def _rrf_merge(
     dense_rows: Sequence[dict],
     sparse_rows: Sequence[dict],
     *,
     rrf_k: int = 60,
 ) -> list[dict]:
-    """Reciprocal Rank Fusion over verified dense and sparse hit dicts."""
-    fused: dict[str, dict] = {}
-    scores: dict[str, float] = {}
-    for rank, row in enumerate(dense_rows, start=1):
-        cid = str(row["chunk_id"])
-        fused.setdefault(cid, dict(row))
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
-    for rank, row in enumerate(sparse_rows, start=1):
-        cid = str(row["chunk_id"])
-        fused.setdefault(cid, dict(row))
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
-    ordered = sorted(fused.items(), key=lambda item: scores[item[0]], reverse=True)
-    out: list[dict] = []
-    for cid, row in ordered:
-        merged = dict(row)
-        merged["score"] = scores[cid]
-        out.append(merged)
-    return out
+    """向后兼容别名：执行保留双路分数的 RRF 融合。"""
+    return rrf_merge_with_details(dense_rows, sparse_rows, rrf_k=rrf_k)
+
+
+def verify_vector_records(
+    session: Session,
+    raw_records: Sequence[dict],
+    *,
+    knowledge_base_id: str,
+    embedding_model_id: str,
+) -> list[tuple[dict, KnowledgeChunk, KnowledgeSource]]:
+    """对向量库召回记录执行批量 SQL 权威回表校验（消除 N+1，防止跨库与幽灵切片）。"""
+    seen: set[str] = set()
+    parsed_records: list[tuple[dict, str]] = []
+    for record in raw_records:
+        if not isinstance(record, dict):
+            raise KnowledgeVectorError("backend returned malformed hit")
+        chunk_id = record.get("chunk_id")
+        record_kb_id = record.get("knowledge_base_id")
+        if not isinstance(chunk_id, str) or not chunk_id or chunk_id in seen:
+            raise KnowledgeVectorError("backend returned invalid or duplicate chunk ID")
+        if record_kb_id != knowledge_base_id:
+            raise KnowledgeVectorError("backend returned cross-knowledge-base hit")
+        if record.get("embedding_model_id") != embedding_model_id:
+            raise KnowledgeVectorError("backend returned mismatched embedding model hit")
+        score = record.get("score")
+        if (
+            isinstance(score, bool)
+            or not isinstance(score, (int, float))
+            or not math.isfinite(score)
+        ):
+            raise KnowledgeVectorError("backend returned invalid score")
+        seen.add(chunk_id)
+        parsed_records.append((record, chunk_id))
+
+    if not parsed_records:
+        return []
+
+    chunk_ids = [cid for _, cid in parsed_records]
+    db_rows = session.execute(
+        select(KnowledgeChunk, KnowledgeSource)
+        .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+        .where(
+            KnowledgeChunk.id.in_(chunk_ids),
+            KnowledgeSource.knowledge_base_id == knowledge_base_id,
+            KnowledgeSource.status == "ready",
+        )
+    ).all()
+    by_chunk_id: dict[str, tuple[KnowledgeChunk, KnowledgeSource]] = {
+        chunk.id: (chunk, source) for chunk, source in db_rows
+    }
+
+    verified: list[tuple[dict, KnowledgeChunk, KnowledgeSource]] = []
+    for record, chunk_id in parsed_records:
+        match = by_chunk_id.get(chunk_id)
+        if match is None:
+            raise KnowledgeVectorError("vector hit is not a member of requested knowledge base")
+        chunk, source = match
+        if record.get("source_id") != source.id or record.get("content") != chunk.content:
+            raise KnowledgeVectorError("vector hit does not match authoritative chunk")
+        verified.append((record, chunk, source))
+    return verified
 
 
 def search_knowledge_base(
@@ -298,61 +399,40 @@ def search_knowledge_base(
             except Exception:
                 sparse_records = ()
 
-    def _verify_records(
-        raw_records: Sequence[dict],
-    ) -> list[tuple[dict, KnowledgeChunk, KnowledgeSource]]:
-        verified: list[tuple[dict, KnowledgeChunk, KnowledgeSource]] = []
-        seen: set[str] = set()
-        for record in raw_records:
-            if not isinstance(record, dict):
-                raise KnowledgeVectorError("backend returned malformed hit")
-            chunk_id = record.get("chunk_id")
-            record_kb_id = record.get("knowledge_base_id")
-            if not isinstance(chunk_id, str) or not chunk_id or chunk_id in seen:
-                raise KnowledgeVectorError("backend returned invalid or duplicate chunk ID")
-            if record_kb_id != knowledge_base_id:
-                raise KnowledgeVectorError("backend returned cross-knowledge-base hit")
-            if record.get("embedding_model_id") != embedding_model_id:
-                raise KnowledgeVectorError("backend returned mismatched embedding model hit")
-            seen.add(chunk_id)
-            row = session.execute(
-                select(KnowledgeChunk, KnowledgeSource)
-                .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
-                .where(
-                    KnowledgeChunk.id == chunk_id,
-                    KnowledgeSource.knowledge_base_id == knowledge_base_id,
-                    KnowledgeSource.status == "ready",
-                )
-            ).first()
-            if row is None:
-                raise KnowledgeVectorError("vector hit is not a member of requested knowledge base")
-            chunk, source = row
-            if record.get("source_id") != source.id or record.get("content") != chunk.content:
-                raise KnowledgeVectorError("vector hit does not match authoritative chunk")
-            score = record.get("score")
-            if (
-                isinstance(score, bool)
-                or not isinstance(score, (int, float))
-                or not math.isfinite(score)
-            ):
-                raise KnowledgeVectorError("backend returned invalid score")
-            verified.append((record, chunk, source))
-        return verified
-
-    dense_verified = _verify_records(records)
+    dense_verified = verify_vector_records(
+        session,
+        records,
+        knowledge_base_id=knowledge_base_id,
+        embedding_model_id=embedding_model_id,
+    )
     if sparse_records:
-        sparse_verified = _verify_records(sparse_records)
+        sparse_verified = verify_vector_records(
+            session,
+            sparse_records,
+            knowledge_base_id=knowledge_base_id,
+            embedding_model_id=embedding_model_id,
+        )
         by_cid: dict[str, tuple[KnowledgeChunk, KnowledgeSource]] = {
             c.id: (c, s) for _, c, s in dense_verified + sparse_verified
         }
-        merged_dicts = _rrf_merge(
+        merged_dicts = rrf_merge_with_details(
             [r for r, _, _ in dense_verified],
             [r for r, _, _ in sparse_verified],
             rrf_k=getattr(settings, "retrieval_rrf_k", 60),
         )
     else:
         by_cid = {c.id: (c, s) for _, c, s in dense_verified}
-        merged_dicts = [dict(r) for r, _, _ in dense_verified]
+        merged_dicts = [
+            {
+                **r,
+                "dense_score": float(r["score"]),
+                "dense_rank": idx,
+                "sparse_score": None,
+                "sparse_rank": None,
+                "rrf_score": None,
+            }
+            for idx, (r, _, _) in enumerate(dense_verified, start=1)
+        ]
 
     if settings is not None and len(merged_dicts) > 1:
         reranked = rerank_hits(query, merged_dicts, top_k=top_k, settings=settings)
@@ -377,13 +457,15 @@ def search_knowledge_base(
     for row in final_rows:
         cid = str(row["chunk_id"])
         chunk, source = by_cid[cid]
-        raw_score = row.get("rerank_score", row.get("score", 0.0))
+        raw_score = row.get("rerank_score")
+        if raw_score is None:
+            raw_score = row.get("score", 0.0)
         parent_text = parent_contents.get(chunk.parent_id) if chunk.parent_id else None
         hits.append(
             KnowledgeSearchHit(
                 chunk=chunk,
                 source=source,
-                score=float(raw_score),
+                score=float(raw_score or 0.0),
                 parent_content=parent_text,
             )
         )

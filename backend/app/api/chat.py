@@ -1,12 +1,12 @@
-"""Multi-turn KB RAG Chat API with SSE streaming (Phase 0 minimal RAG adapter)."""
+"""多轮知识库 RAG SSE 对话接口（Phase 3：接入混合检索、Rerank 与澄清门控）。"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
@@ -14,8 +14,24 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
+from backend.app.core.ports import LLMProvider
 from backend.app.security import get_current_user
+from backend.app.services.isolated_milvus import IsolatedMilvusBackend
+from backend.app.services.knowledge_embedding import OpenAICompatibleEmbeddings
 from backend.app.services.model_factory import create_model
+from backend.app.services.qa import (
+    CallableLLMProvider,
+    KnowledgeQAService,
+    LangChainLLMProvider,
+)
+from backend.app.services.retrieval import (
+    CitationItem,
+    EvidenceBundle,
+    EvidenceChunk,
+    KnowledgeRetriever,
+    expand_parents,
+    merge_with_budget,
+)
 from backend.db.chat_models import ChatMessage, ChatSession
 from backend.db.knowledge_models import (
     KnowledgeBase,
@@ -68,7 +84,7 @@ def _authorize_kbs(session: Session, user: User, kb_ids: list[str]) -> list[str]
 def get_chat_model_fn(
     settings: Settings = Depends(get_settings),
 ) -> Callable[[list[dict[str, str]]], str]:
-    """Build default LangChain model invocation callable; overridable in tests."""
+    """保留兼容依赖入口，供单测通过 dependency_overrides 注入同步问答替身。"""
     model = create_model(settings=settings)
 
     def _invoke(messages: list[dict[str, str]]) -> str:
@@ -87,42 +103,140 @@ def get_chat_model_fn(
     return _invoke
 
 
-def _retrieve_baseline_context(
+def _vector_search_configured(settings: Settings) -> bool:
+    return bool(
+        str(getattr(settings, "embedding_base_url", "") or "").strip()
+        and str(getattr(settings, "embedding_api_key", "") or "").strip()
+        and str(getattr(settings, "isolated_milvus_uri", "") or "").strip()
+        and str(getattr(settings, "isolated_milvus_collection", "") or "").strip()
+    )
+
+
+def _fallback_literal_bundle(
     session: Session,
     *,
-    knowledge_base_ids: list[str],
     query: str,
-    limit: int = 5,
-) -> tuple[str, list[dict[str, Any]]]:
-    """Minimal scoped chunk lookup for Phase 0; replaced by HybridGraphRetriever in Phase 3-4."""
+    knowledge_base_ids: Sequence[str],
+    budget_chars: int = 4000,
+) -> EvidenceBundle:
+    """当环境未配置向量库/Embedding 时，提供带父块展开的 SQL 字面检索兜底。"""
     term = query.strip()
-    if not term or not knowledge_base_ids:
-        return "", []
+    kb_ids = [kid for kid in knowledge_base_ids if kid and kid.strip()]
+    if not term or not kb_ids:
+        return EvidenceBundle(
+            query=term,
+            knowledge_base_ids=kb_ids,
+            budget_chars=budget_chars,
+            retrieval_meta={"mode": "literal_fallback", "warnings": ["未关联知识库或查询为空"]},
+        )
+
     rows = session.execute(
         select(KnowledgeChunk, KnowledgeSource)
         .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
         .where(
-            KnowledgeSource.knowledge_base_id.in_(knowledge_base_ids),
+            KnowledgeSource.knowledge_base_id.in_(kb_ids),
             KnowledgeSource.status == "ready",
             or_(KnowledgeChunk.chunk_role.is_(None), KnowledgeChunk.chunk_role != "parent"),
             KnowledgeChunk.content.contains(term, autoescape=True),
         )
         .order_by(KnowledgeSource.id, KnowledgeChunk.sequence)
-        .limit(limit)
+        .limit(5)
     ).all()
-    parts: list[str] = []
-    citations: list[dict[str, Any]] = []
-    for chunk, source in rows:
-        parts.append(f"[{source.filename} · #{chunk.sequence}]\n{chunk.content}")
-        citations.append(
-            {
-                "chunk_id": chunk.id,
-                "source_id": source.id,
-                "filename": source.filename,
-                "page": chunk.page,
-            }
+
+    evidence_chunks = [
+        EvidenceChunk(
+            chunk_id=chunk.id,
+            source_id=source.id,
+            knowledge_base_id=source.knowledge_base_id,
+            filename=source.filename,
+            sequence=chunk.sequence,
+            parent_id=chunk.parent_id,
+            parent_sequence=None,
+            content=chunk.content,
+            page=chunk.page,
+            block_type=chunk.block_type,
+            locators=list(chunk.locators) if isinstance(chunk.locators, list) else [],
+            score=1.0,
+            rank=idx,
         )
-    return "\n\n".join(parts), citations
+        for idx, (chunk, source) in enumerate(rows, start=1)
+    ]
+    parent_groups = expand_parents(session, evidence_chunks)
+    context_blocks, context_chars = merge_with_budget(
+        parent_groups, budget_chars=budget_chars
+    )
+    parent_by_id = {g.block.parent_id: g.block.content for g in parent_groups if g.block.parent_id}
+    citations = [
+        CitationItem(
+            index=idx,
+            chunk_id=ev.chunk_id,
+            source_id=ev.source_id,
+            knowledge_base_id=ev.knowledge_base_id,
+            filename=ev.filename,
+            page=ev.page,
+            sequence=ev.sequence,
+            content=ev.content,
+            parent_content=parent_by_id.get(ev.parent_id) if ev.parent_id else None,
+            score=ev.score,
+            locators=ev.locators,
+        )
+        for idx, ev in enumerate(evidence_chunks, start=1)
+    ]
+    return EvidenceBundle(
+        query=term,
+        knowledge_base_ids=kb_ids,
+        evidence_chunks=evidence_chunks,
+        context_blocks=context_blocks,
+        citations=citations,
+        context_chars=context_chars,
+        budget_chars=budget_chars,
+        retrieval_meta={"mode": "literal_fallback", "hit_count": len(evidence_chunks)},
+    )
+
+
+def get_qa_service(
+    request: Request,
+    session: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> KnowledgeQAService:
+    """装配 Phase 3 KnowledgeQAService，并兼容测试对 get_chat_model_fn 的覆盖。"""
+    override_fn = request.app.dependency_overrides.get(get_chat_model_fn)
+    llm: LLMProvider
+    if override_fn is not None:
+        llm = CallableLLMProvider(override_fn())
+    else:
+        llm = LangChainLLMProvider(create_model(settings=settings))
+
+    retriever: KnowledgeRetriever | None = None
+    if _vector_search_configured(settings):
+        embeddings = OpenAICompatibleEmbeddings(
+            base_url=settings.embedding_base_url,
+            api_key=settings.embedding_api_key,
+            model=settings.embedding_model,
+        )
+        backend = IsolatedMilvusBackend(
+            uri=settings.isolated_milvus_uri,
+            collection_name=settings.isolated_milvus_collection,
+            dimension=settings.embedding_dim,
+        )
+        retriever = KnowledgeRetriever(
+            session=session,
+            embeddings=embeddings,
+            vector_store=backend,
+            settings=settings,
+        )
+
+    return KnowledgeQAService(
+        llm=llm,
+        retriever=retriever,
+        fallback_retrieve=lambda q, kb_ids: _fallback_literal_bundle(
+            session,
+            query=q,
+            knowledge_base_ids=kb_ids,
+            budget_chars=int(getattr(settings, "retrieval_budget_chars", 4000)),
+        ),
+        settings=settings,
+    )
 
 
 @router.post("/sessions", status_code=201)
@@ -249,17 +363,35 @@ def list_messages(
     ]
 
 
+def _resolve_gate_override(session: Session, kb_ids: list[str]) -> bool | None:
+    if len(kb_ids) != 1:
+        return None
+    kb = session.get(KnowledgeBase, kb_ids[0])
+    if kb is not None and isinstance(kb.retrieval_config, dict):
+        gate_val = kb.retrieval_config.get("gate_enabled")
+        if isinstance(gate_val, bool):
+            return gate_val
+    return None
+
+
+def _format_sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
 @router.post("/sessions/{session_id}/messages")
 def send_message_sse(
     session_id: str,
     payload: SendMessageRequest,
     session: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    model_fn: Callable[[list[dict[str, str]]], str] = Depends(get_chat_model_fn),
+    qa_service: KnowledgeQAService = Depends(get_qa_service),
 ):
     chat_sess = session.get(ChatSession, session_id)
     if chat_sess is None or chat_sess.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="会话不存在")
+
+    # 发消息前再次校验证书与成员权限，防止创建会话后成员被移除导致越权。
+    kb_ids = _authorize_kbs(session, current_user, list(chat_sess.knowledge_base_ids or []))
 
     history_rows = session.scalars(
         select(ChatMessage)
@@ -278,49 +410,66 @@ def send_message_sse(
     session.add(user_msg)
     session.commit()
 
-    context_text, citations = _retrieve_baseline_context(
-        session,
-        knowledge_base_ids=list(chat_sess.knowledge_base_ids or []),
-        query=user_msg.content,
-    )
-
-    system_prompt = (
-        "你是一个技术文档知识库问答助手。请仅依据提供的文档片段回答用户问题，"
-        "若片段中未找到答案请如实说明。\n\n"
-        f"【检索片段】\n{context_text or '（未命中相关片段）'}"
-    )
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": system_prompt},
-        *history,
-        {"role": "user", "content": user_msg.content},
-    ]
+    agent_mode = chat_sess.agent_mode or "rag"
+    gate_override = _resolve_gate_override(session, kb_ids)
 
     def event_stream() -> Iterator[str]:
-        for cit in citations:
-            yield f"event: citation\ndata: {json.dumps(cit, ensure_ascii=False)}\n\n"
+        if agent_mode != "rag":
+            notice = (
+                "当前阶段已闭环 RAG 混合检索模式，ReAct Agent 模式将在后续阶段接入；"
+                "请新建 RAG 对话使用。"
+            )
+            yield _format_sse(
+                "error",
+                {"code": "UNSUPPORTED_MODE", "message": notice},
+            )
+            assistant_msg = ChatMessage(
+                session_id=session_id,
+                role="assistant",
+                content=notice,
+                thinking_trace=None,
+                tool_calls=[],
+                citations=[],
+            )
+            session.add(assistant_msg)
+            session.commit()
+            yield _format_sse(
+                "done",
+                {
+                    "answer": notice,
+                    "status": "unsupported_mode",
+                    "error_code": "UNSUPPORTED_MODE",
+                    "thinking_trace": "",
+                    "tool_calls": [],
+                    "citations": [],
+                    "clarifications": [],
+                },
+            )
+            return
 
-        answer = model_fn(messages)
-        for idx in range(0, len(answer), 32):
-            chunk = answer[idx : idx + 32]
-            yield f"event: token\ndata: {json.dumps({'delta': chunk}, ensure_ascii=False)}\n\n"
+        final_done: dict[str, Any] | None = None
+        for ev in qa_service.stream_answer(
+            query=user_msg.content,
+            knowledge_base_ids=kb_ids,
+            history=history,
+            gate_enabled=gate_override,
+        ):
+            ev_name = str(ev["event"])
+            ev_data = dict(ev["data"])
+            if ev_name == "done":
+                final_done = ev_data
+            yield _format_sse(ev_name, ev_data)
 
-        assistant_msg = ChatMessage(
-            session_id=session_id,
-            role="assistant",
-            content=answer,
-            thinking_trace=None,
-            tool_calls=[],
-            citations=citations,
-        )
-        session.add(assistant_msg)
-        session.commit()
-
-        done_payload = {
-            "answer": answer,
-            "thinking_trace": "",
-            "tool_calls": [],
-            "citations": citations,
-        }
-        yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+        if final_done is not None:
+            assistant_msg = ChatMessage(
+                session_id=session_id,
+                role="assistant",
+                content=str(final_done.get("answer", "")),
+                thinking_trace=final_done.get("thinking_trace") or None,
+                tool_calls=list(final_done.get("tool_calls") or []),
+                citations=list(final_done.get("citations") or []),
+            )
+            session.add(assistant_msg)
+            session.commit()
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

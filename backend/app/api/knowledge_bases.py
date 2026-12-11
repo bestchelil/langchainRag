@@ -1,7 +1,7 @@
 """Isolated knowledge-base management, unified ingestion, and vector search APIs."""
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, inspect, select
 from sqlalchemy.orm import Session
 
-from backend.app.config import get_settings
+from backend.app.config import Settings, get_settings
 from backend.app.security import require_kb_role, require_role
 from backend.app.services.ingestion.pipeline import stage_kb_source
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend, IsolatedMilvusError
@@ -27,7 +27,8 @@ from backend.app.services.knowledge_embedding import (
     KnowledgeEmbeddingError,
     OpenAICompatibleEmbeddings,
 )
-from backend.app.services.knowledge_vector import KnowledgeVectorError, search_knowledge_base
+from backend.app.services.knowledge_vector import KnowledgeVectorError
+from backend.app.services.retrieval import KnowledgeRetriever, RetrievalOptions
 from backend.db.knowledge_models import (
     KbRole,
     KnowledgeBase,
@@ -203,7 +204,8 @@ def update_knowledge_base(
             raise HTTPException(status_code=422, detail="chunk_config 分块大小与重叠参数冲突")
         kb.chunk_config = chunk_updates
     if payload.retrieval_config is not None:
-        kb.retrieval_config = payload.retrieval_config
+        # 局部合并 retrieval_config，避免覆盖已有的 graph_enabled / entity_types 等图谱配置。
+        kb.retrieval_config = {**(kb.retrieval_config or {}), **payload.retrieval_config}
     session.commit()
     session.refresh(kb)
     return {
@@ -339,17 +341,40 @@ def remove_kb_member(
     session.commit()
 
 
+def build_kb_search_retriever(
+    session: Session, settings: Settings
+) -> KnowledgeRetriever:
+    """构造单库/多库检索编排器，便于 API 与测试统一替换依赖。"""
+    embeddings = OpenAICompatibleEmbeddings(
+        base_url=settings.embedding_base_url,
+        api_key=settings.embedding_api_key,
+        model=settings.embedding_model,
+    )
+    backend = IsolatedMilvusBackend(
+        uri=settings.isolated_milvus_uri,
+        collection_name=settings.isolated_milvus_collection,
+        dimension=settings.embedding_dim,
+    )
+    return KnowledgeRetriever(
+        session=session,
+        embeddings=embeddings,
+        vector_store=backend,
+        settings=settings,
+    )
+
+
 @router.get("/{knowledge_base_id}/search")
 def search_vector(
     knowledge_base_id: str,
     q: str = Query(min_length=1, max_length=200),
     top_k: int = Query(default=5, ge=1, le=20),
     expand_parents: bool = Query(default=False),
+    mode: Literal["hybrid", "dense", "sparse"] = Query(default="hybrid"),
     session: Session = Depends(get_db),
     user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor, KbRole.viewer)),
-    settings=Depends(get_settings),
+    settings: Settings = Depends(get_settings),
 ):
-    """Search only the explicitly configured isolated collection; never legacy RAG."""
+    """隔离混合检索接口：默认执行 Dense + BM25 + RRF + Rerank，并可选展开父块。"""
     query = q.strip()
     if not query:
         raise HTTPException(status_code=422, detail="查询内容不能为空")
@@ -360,45 +385,46 @@ def search_vector(
     if not settings.isolated_milvus_uri or not settings.isolated_milvus_collection:
         raise HTTPException(status_code=503, detail="隔离向量库未配置")
     try:
-        embeddings = OpenAICompatibleEmbeddings(
-            base_url=settings.embedding_base_url,
-            api_key=settings.embedding_api_key,
-            model=settings.embedding_model,
-        )
-        backend = IsolatedMilvusBackend(
-            uri=settings.isolated_milvus_uri,
-            collection_name=settings.isolated_milvus_collection,
-            dimension=settings.embedding_dim,
-        )
-        hits = search_knowledge_base(
-            session,
-            knowledge_base_id=knowledge_base_id,
+        retriever = build_kb_search_retriever(session, settings)
+        bundle = retriever.retrieve(
             query=query,
-            embeddings=embeddings,
-            backend=backend,
-            dimension=settings.embedding_dim,
-            embedding_model_id=settings.embedding_model,
-            top_k=top_k,
-            settings=settings if expand_parents else None,
-            expand_parents=expand_parents,
+            knowledge_base_ids=[knowledge_base_id],
+            options=RetrievalOptions(
+                top_k=top_k,
+                mode=mode,
+                expand_parents=expand_parents,
+            ),
         )
     except (KnowledgeEmbeddingError, KnowledgeVectorError, IsolatedMilvusError):
         raise HTTPException(status_code=502, detail="隔离检索失败") from None
+
+    parent_by_id = {
+        blk.parent_id: blk.content
+        for blk in bundle.context_blocks
+        if blk.parent_id
+    }
     out: list[dict[str, Any]] = []
-    for hit in hits:
+    for ev in bundle.evidence_chunks:
         item: dict[str, Any] = {
-            "chunk_id": hit.chunk.id,
-            "source_id": hit.source.id,
-            "filename": hit.source.filename,
-            "sequence": hit.chunk.sequence,
-            "score": hit.score,
-            "content": hit.chunk.content,
+            "chunk_id": ev.chunk_id,
+            "source_id": ev.source_id,
+            "knowledge_base_id": ev.knowledge_base_id,
+            "filename": ev.filename,
+            "sequence": ev.sequence,
+            "score": round(ev.score, 6),
+            "dense_score": round(ev.dense_score, 6) if ev.dense_score is not None else None,
+            "sparse_score": round(ev.sparse_score, 6) if ev.sparse_score is not None else None,
+            "rrf_score": round(ev.rrf_score, 6) if ev.rrf_score is not None else None,
+            "rerank_score": round(ev.rerank_score, 6) if ev.rerank_score is not None else None,
+            "content": ev.content,
+            "page": ev.page,
+            "locators": ev.locators,
         }
         if expand_parents:
-            item["page"] = hit.chunk.page
-            item["locators"] = hit.chunk.locators
-            if hit.parent_content is not None:
-                item["parent_content"] = hit.parent_content
+            item["parent_id"] = ev.parent_id
+            parent_text = parent_by_id.get(ev.parent_id) if ev.parent_id else None
+            if parent_text is not None:
+                item["parent_content"] = parent_text
         out.append(item)
     return out
 

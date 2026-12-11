@@ -82,14 +82,31 @@ async function copyText() {
         </div>
       </template>
 
-      <!-- ReAct Agent 流式展示 -->
-      <AgentStreamDisplay
-        v-else
-        :content="message.content"
-        :thinking-trace="message.thinking_trace"
-        :tool-calls="message.tool_calls"
-        :streaming="streaming"
-      />
+      <!-- ReAct / RAG 流式正文与澄清方向按钮 -->
+      <template v-else>
+        <AgentStreamDisplay
+          :content="message.content"
+          :thinking-trace="message.thinking_trace"
+          :tool-calls="message.tool_calls"
+          :streaming="streaming"
+        />
+
+        <div v-if="message.clarifications?.length" class="clarify-box">
+          <div class="clarify-title">请选择你想深入了解的方向：</div>
+          <div class="clarify-list">
+            <button
+              v-for="(opt, idx) in message.clarifications"
+              :key="idx"
+              type="button"
+              class="clarify-btn"
+              @click="emit('chooseClarification', opt)"
+            >
+              <span class="clarify-num">{{ idx + 1 }}</span>
+              <span>{{ opt }}</span>
+            </button>
+          </div>
+        </div>
+      </template>
 
       <!-- 引用标签与底部操作栏 -->
       <div v-if="message.citations?.length" class="citation-chips">

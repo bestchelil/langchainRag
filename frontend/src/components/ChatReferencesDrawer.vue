@@ -83,16 +83,31 @@ const parentBlocks = computed(() => {
         </div>
       </template>
 
-      <!-- ReAct Agent 引用的 Citations -->
+      <!-- RAG / Agent 检索引用 Citations -->
       <template v-else-if="citations && citations.length">
         <div class="ref-section">
-          <h4>Agent 检索引用 ({{ citations.length }})</h4>
+          <h4>检索引用出处 ({{ citations.length }})</h4>
           <div v-for="(c, i) in citations" :key="i" class="ref-card">
             <div class="ref-card-head">
-              <strong>{{ c.filename || c.chunk_id }}</strong>
+              <strong>
+                <template v-if="c.index">#{{ c.index }} </template>{{ c.filename || c.chunk_id }}
+              </strong>
               <t-tag v-if="c.page" size="small" theme="primary" variant="light">第 {{ c.page }} 页</t-tag>
             </div>
+            <div
+              v-if="c.score != null || c.rrf_score != null || c.dense_score != null || c.sparse_score != null"
+              class="score-line"
+            >
+              <span v-if="c.score != null">综合 {{ c.score.toFixed(3) }}</span>
+              <span v-if="c.rrf_score != null">RRF {{ c.rrf_score.toFixed(4) }}</span>
+              <span v-if="c.dense_score != null">向量 {{ c.dense_score.toFixed(3) }}</span>
+              <span v-if="c.sparse_score != null">BM25 {{ c.sparse_score.toFixed(2) }}</span>
+            </div>
             <p v-if="c.content">{{ c.content }}</p>
+            <details v-if="c.parent_content && c.parent_content !== c.content" class="parent-box">
+              <summary>展开所属父块完整上下文</summary>
+              <p>{{ c.parent_content }}</p>
+            </details>
             <div class="chunk-id">chunk_id: {{ c.chunk_id }}</div>
           </div>
         </div>
@@ -170,5 +185,15 @@ const parentBlocks = computed(() => {
   font-size: 11px;
   font-family: var(--app-font-family-mono);
   color: var(--td-text-color-placeholder);
+}
+.parent-box {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+  summary {
+    cursor: pointer;
+    color: var(--td-brand-color);
+    font-weight: 500;
+  }
 }
 </style>

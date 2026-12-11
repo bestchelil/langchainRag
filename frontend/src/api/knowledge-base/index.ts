@@ -100,12 +100,19 @@ export const searchLiteral = (id: string, q: string, limit = 50) =>
     `${kbPath(id)}/search-literal?${new URLSearchParams({ q, limit: String(limit) })}`,
   );
 
-export const searchVector = (id: string, q: string, topK = 5, expandParents = true) =>
+export const searchVector = (
+  id: string,
+  q: string,
+  topK = 5,
+  expandParents = true,
+  mode: "hybrid" | "dense" | "sparse" = "hybrid",
+) =>
   apiGet<KnowledgeSearchHit[]>(
     `${kbPath(id)}/search?${new URLSearchParams({
       q,
       top_k: String(topK),
       expand_parents: String(expandParents),
+      mode,
     })}`,
   );
 

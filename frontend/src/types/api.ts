@@ -194,12 +194,18 @@ export interface KnowledgeChunkItem {
 export interface KnowledgeSearchHit {
   chunk_id: string;
   source_id: string;
+  knowledge_base_id?: string;
   filename: string;
   sequence: number;
   content: string;
   score?: number;
+  dense_score?: number | null;
+  sparse_score?: number | null;
+  rrf_score?: number | null;
+  rerank_score?: number | null;
   page?: number | null;
   locators?: unknown[];
+  parent_id?: string | null;
   parent_content?: string;
 }
 
@@ -376,12 +382,21 @@ export interface ChatSessionItem {
 }
 
 export interface ChatCitation {
+  index?: number;
   chunk_id: string;
   source_id?: string;
   knowledge_base_id?: string;
   filename?: string;
   page?: number | null;
+  sequence?: number;
   content?: string;
+  parent_content?: string;
+  score?: number;
+  dense_score?: number | null;
+  sparse_score?: number | null;
+  rrf_score?: number | null;
+  rerank_score?: number | null;
+  locators?: unknown[];
 }
 
 export interface ChatToolCall {
@@ -395,9 +410,11 @@ export interface ChatMessageItem {
   id?: string;
   role: "user" | "assistant" | "system";
   content: string;
+  status?: string;
   thinking_trace?: string | null;
   tool_calls?: ChatToolCall[];
   citations?: ChatCitation[];
+  clarifications?: string[];
   created_at?: string | null;
   /** 仅前端用于展示旧 /api/ask 检索直答的完整上下文 */
   askResult?: AskResponse;
