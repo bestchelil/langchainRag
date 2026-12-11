@@ -321,7 +321,7 @@ class TestZeroCouplingAndIntegration:
             settings=settings,
             asset_root=tmp_path,
         )
-        assert first.status == "ready"
+        assert first.status == "chunked"
         assert first.parent_count >= 1
         assert first.child_count >= 1
 
