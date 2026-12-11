@@ -5,14 +5,14 @@ const SETTINGS_KEY = "WeKnora_settings";
 
 interface PersistedSettings {
   selectedKnowledgeBases: string[];
-  chatMode: "react" | "ask";
+  chatMode: "rag" | "react";
   askTopK: number;
 }
 
 function loadInitial(): PersistedSettings {
   const defaults: PersistedSettings = {
     selectedKnowledgeBases: [],
-    chatMode: "react",
+    chatMode: "rag",
     askTopK: 5,
   };
   if (typeof localStorage === "undefined") return defaults;
@@ -24,7 +24,7 @@ function loadInitial(): PersistedSettings {
       selectedKnowledgeBases: Array.isArray(parsed.selectedKnowledgeBases)
         ? parsed.selectedKnowledgeBases.filter((x) => typeof x === "string")
         : [],
-      chatMode: parsed.chatMode === "ask" ? "ask" : "react",
+      chatMode: parsed.chatMode === "react" ? "react" : "rag",
       askTopK:
         typeof parsed.askTopK === "number" && parsed.askTopK >= 1 && parsed.askTopK <= 20
           ? parsed.askTopK
@@ -38,7 +38,7 @@ function loadInitial(): PersistedSettings {
 export const useSettingsStore = defineStore("settings", () => {
   const init = loadInitial();
   const selectedKnowledgeBases = ref<string[]>(init.selectedKnowledgeBases);
-  const chatMode = ref<"react" | "ask">(init.chatMode);
+  const chatMode = ref<"rag" | "react">(init.chatMode);
   const askTopK = ref<number>(init.askTopK);
 
   watch(

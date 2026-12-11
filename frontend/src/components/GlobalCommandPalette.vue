@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { useCommandPaletteStore } from "@/stores/commandPalette";
-import { DEFAULT_LEGACY_KB_ID, useKnowledgeStore } from "@/stores/knowledge";
+import { useKnowledgeStore } from "@/stores/knowledge";
 import { useMenuStore } from "@/stores/menu";
 import { useUIStore } from "@/stores/ui";
 
@@ -43,22 +43,6 @@ const items = computed<CommandEntry[]>(() => {
       hint: "知识管理",
       icon: "folder",
       run: () => void router.push("/platform/knowledge-bases"),
-    },
-    {
-      id: "nav-default-kb",
-      group: "知识库",
-      label: "全局默认文档库（主 RAG 链路）",
-      hint: "/api/documents",
-      icon: "root-list",
-      run: () => void router.push(`/platform/knowledge-bases/${DEFAULT_LEGACY_KB_ID}?tab=documents`),
-    },
-    {
-      id: "nav-ask",
-      group: "页面导航",
-      label: "快速检索问答 (RAG)",
-      hint: "/api/ask",
-      icon: "search",
-      run: () => void router.push("/platform/chat/ask"),
     },
     ...kbStore.bases.map((kb) => ({
       id: `kb-${kb.id}`,

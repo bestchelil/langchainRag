@@ -9,15 +9,24 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.services.chunker import chunk_parent_child_spans, format_context_header
-from backend.app.services.ingestion.unified_parser import parse_document_bytes
-from backend.app.services.weknora_reader import ParsedDocument, ParsedImage, SourceSpan
 from backend.db.knowledge_models import KnowledgeChunk, KnowledgeSource
+from backend.docparser import (
+    EngineType,
+    ParsedDocument,
+    ParsedImage,
+    ParserConfig,
+    SourceSpan,
+    parse_document,
+)
+
+if TYPE_CHECKING:
+    from backend.app.config import Settings
 
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
 
@@ -291,6 +300,32 @@ def populate_source_chunks_from_parsed(
     return parent_count, child_count, len(stored_images)
 
 
+def build_parser_config(settings: Settings, *, engine: str | None = None) -> ParserConfig:
+    """将应用层 Settings 适配为无耦合的 docparser.ParserConfig。"""
+    valid_engines = {"auto", "local", "builtin", "opendataloader"}
+    has_remote = bool(settings.docreader_address.strip() and settings.docreader_proto_dir.strip())
+    if engine is not None:
+        raw_engine = engine
+    elif has_remote and settings.docreader_engine in valid_engines:
+        raw_engine = settings.docreader_engine
+    else:
+        raw_engine = "auto"
+
+    resolved_engine = cast(
+        EngineType,
+        raw_engine if raw_engine in valid_engines else "auto",
+    )
+    return ParserConfig(
+        engine=resolved_engine,
+        max_file_bytes=settings.kb_max_upload_bytes,
+        docreader_address=settings.docreader_address,
+        docreader_proto_dir=settings.docreader_proto_dir,
+        docreader_tls=settings.docreader_tls,
+        docreader_auth_token=settings.docreader_auth_token,
+        docreader_timeout=settings.docreader_timeout,
+    )
+
+
 def ingest_kb_document(
     session: Session,
     *,
@@ -327,8 +362,10 @@ def ingest_kb_document(
             status=existing.status,
         )
 
-    parsed: ParsedDocument = parse_document_bytes(
-        content, filename=filename, settings=settings, engine=engine
+    parsed: ParsedDocument = parse_document(
+        content,
+        filename=filename,
+        config=build_parser_config(settings, engine=engine),
     )
 
     if existing is not None:

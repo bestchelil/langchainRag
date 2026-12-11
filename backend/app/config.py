@@ -79,7 +79,8 @@ class Settings(BaseSettings):
     child_chunk_overlap: int = 50  # 子块尾部重叠：召回边界容错
     retrieval_recall_k: int = 20  # 每路各自召回条数（融合前）；融合后取 top_k
     retrieval_rrf_k: int = 60  # RRF 常数 k：越大对排名靠后项越宽容
-    retrieval_dense_head_protection_enabled: bool = False  # opt-in: protect two dense leaders at cutoff
+    # opt-in: protect two dense leaders at cutoff
+    retrieval_dense_head_protection_enabled: bool = False
     retrieval_budget_chars: int = 4000  # 上下文预算（字符）：父块合并的总闸门
     retrieval_relation_expansion_enabled: bool = True  # v2 only; uses leftover context budget
     # 查询侧标识符扩展（方案C）：查询时用 LLM 扩出候选英文标识符增强 BM25 字面召回。

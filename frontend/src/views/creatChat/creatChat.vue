@@ -19,7 +19,7 @@ const menuStore = useMenuStore();
 const settingsStore = useSettingsStore();
 
 const query = ref("");
-const mode = ref<"react" | "ask">(settingsStore.chatMode);
+const mode = ref<"rag" | "react">("rag");
 const selectedKbIds = ref<string[]>([...settingsStore.selectedKnowledgeBases]);
 const creating = ref(false);
 
@@ -33,9 +33,6 @@ const routeKbId = computed(() =>
   typeof route.params.kbId === "string" && route.params.kbId ? route.params.kbId : "",
 );
 
-watch(mode, (val) => {
-  settingsStore.chatMode = val;
-});
 watch(
   selectedKbIds,
   (val) => {
@@ -48,24 +45,18 @@ async function startChat() {
   const text = query.value.trim();
   if (!text || creating.value) return;
 
-  if (mode.value === "ask") {
-    menuStore.startFirstSession({ query: text, mode: "ask", kbIds: [] });
-    void router.push("/platform/chat/ask");
-    return;
-  }
-
   creating.value = true;
   try {
     const title = text.length > 24 ? `${text.slice(0, 24)}…` : text;
     const session = await createChatSession({
       title,
       knowledge_base_ids: selectedKbIds.value,
-      agent_mode: "react",
+      agent_mode: mode.value,
     });
     menuStore.prependSession(session);
     menuStore.startFirstSession({
       query: text,
-      mode: "react",
+      mode: mode.value,
       kbIds: selectedKbIds.value,
     });
     void router.push(`/platform/chat/${encodeURIComponent(session.id)}`);
@@ -80,7 +71,6 @@ onMounted(async () => {
   await kbStore.loadBases();
   if (routeKbId.value) {
     selectedKbIds.value = [routeKbId.value];
-    mode.value = "react";
   } else if (selectedKbIds.value.length === 0 && kbStore.bases.length > 0) {
     selectedKbIds.value = [kbStore.bases[0].id];
   }
@@ -91,7 +81,7 @@ onMounted(async () => {
   <div class="creat-chat-page">
     <div class="creat-chat-center">
       <div class="hero">
-        <div class="hero-badge">WeKnora RAG + ReAct Agent</div>
+        <div class="hero-badge">多知识库 RAG + Graph 问答</div>
         <h1>{{ t("chat.newChatTitle") }}</h1>
         <p>{{ t("chat.newChatSubtitle") }}</p>
       </div>

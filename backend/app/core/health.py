@@ -1,4 +1,4 @@
-"""健康检查路由：存活探针 /health/live 与就绪探针 /health/ready。"""
+"""健康检查路由：存活探针 /health/live、就绪探针 /health/ready 与依赖探针 /health/dependencies。"""
 
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import text
@@ -17,11 +17,11 @@ async def live() -> dict[str, str]:
 
 @router.get("/health/ready")
 async def ready(response: Response) -> dict[str, str]:
-    """浅就绪探针：仅校验数据库；不代表检索、模型或 worker 就绪。"""
+    """浅就绪探针：仅校验数据库。"""
     try:
         with get_engine().connect() as conn:
             conn.execute(text("SELECT 1"))
-    except Exception:  # 探针需兜底任意数据库异常，不能把异常抛给调用方
+    except Exception:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return {"status": "unavailable", "database": "down"}
     return {"status": "ok", "database": "up"}
@@ -31,10 +31,10 @@ async def ready(response: Response) -> dict[str, str]:
 def dependencies(response: Response) -> dict[str, object]:
     """认证后的核心依赖检查；不调用计费模型，worker 等待最多一秒。"""
     from celery import Celery
+    from pymilvus import MilvusClient
     from redis import Redis
 
     from backend.app.config import get_settings
-    from backend.app.services.vector_store import count_chunks
 
     settings = get_settings()
     checks: dict[str, str] = {}
@@ -44,6 +44,7 @@ def dependencies(response: Response) -> dict[str, object]:
         checks["database"] = "up"
     except Exception:
         checks["database"] = "down"
+
     try:
         with Redis.from_url(
             settings.celery_broker_url, socket_connect_timeout=1, socket_timeout=1
@@ -52,11 +53,18 @@ def dependencies(response: Response) -> dict[str, object]:
         checks["broker"] = "up"
     except Exception:
         checks["broker"] = "down"
-    try:
-        count_chunks(settings=settings)
-        checks["vector_store"] = "up"
-    except Exception:
-        checks["vector_store"] = "down"
+
+    milvus_uri = settings.isolated_milvus_uri.strip() or settings.milvus_uri.strip()
+    if milvus_uri:
+        try:
+            client = MilvusClient(uri=milvus_uri)
+            client.list_collections()
+            checks["vector_store"] = "up"
+        except Exception:
+            checks["vector_store"] = "down"
+    else:
+        checks["vector_store"] = "unconfigured"
+
     try:
         app = Celery("health", broker=settings.celery_broker_url)
         app.conf.broker_connection_timeout = 1
@@ -65,7 +73,8 @@ def dependencies(response: Response) -> dict[str, object]:
         app.close()
     except Exception:
         checks["worker"] = "down"
-    healthy = all(value == "up" for value in checks.values())
+
+    healthy = all(value in {"up", "unconfigured"} for value in checks.values())
     if not healthy:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {"status": "ok" if healthy else "unavailable", "checks": checks, "model": "not_probed"}

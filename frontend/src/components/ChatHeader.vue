@@ -2,7 +2,7 @@
 const props = withDefaults(
   defineProps<{
     title: string;
-    mode: "react" | "ask";
+    mode: "rag" | "react";
     kbNames?: string[];
     referencesCount?: number;
     drawerOpen?: boolean;
@@ -12,7 +12,6 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   toggleReferences: [];
-  clearAsk: [];
 }>();
 </script>
 
@@ -20,16 +19,13 @@ const emit = defineEmits<{
   <header class="chat-header">
     <div class="chat-header-left">
       <strong class="chat-title">{{ props.title }}</strong>
-      <t-tag size="small" :theme="mode === 'react' ? 'primary' : 'success'" variant="light">
-        {{ mode === "react" ? "ReAct Agent" : "RAG 双路检索" }}
+      <t-tag size="small" theme="primary" variant="light">
+        {{ mode === "react" ? "ReAct Agent" : "RAG + Graph" }}
       </t-tag>
       <t-tag v-for="name in kbNames" :key="name" size="small" variant="outline">{{ name }}</t-tag>
     </div>
 
     <div class="chat-header-right">
-      <t-button v-if="mode === 'ask'" size="small" variant="text" @click="emit('clearAsk')">
-        清空对话
-      </t-button>
       <t-button
         size="small"
         :variant="drawerOpen ? 'base' : 'outline'"
@@ -64,7 +60,6 @@ const emit = defineEmits<{
 }
 .chat-title {
   font-size: 14px;
-  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

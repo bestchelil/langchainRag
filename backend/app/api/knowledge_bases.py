@@ -1,8 +1,4 @@
-"""Administrator-only isolated knowledge-base metadata and source inspection.
-
-Legacy document, chunk and search endpoints do not use these tables. The search
-endpoint here is literal debugging only, not vector retrieval or RAG.
-"""
+"""Isolated knowledge-base management, unified ingestion, and vector search APIs."""
 
 from pathlib import Path
 from typing import Any
@@ -11,17 +7,11 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, inspect, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
 
 from backend.app.config import get_settings
-from backend.app.security import get_current_user, oauth2_scheme, require_kb_role, require_role
+from backend.app.security import require_kb_role, require_role
 from backend.app.services.ingestion.pipeline import ingest_kb_document
-from backend.app.services.ingestion.unified_parser import (
-    SUPPORTED_UPLOAD_EXTENSIONS,
-    UnsupportedFormatError,
-)
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend, IsolatedMilvusError
 from backend.app.services.kb_pipeline import (
     delete_kb_source,
@@ -33,13 +23,7 @@ from backend.app.services.knowledge_embedding import (
     KnowledgeEmbeddingError,
     OpenAICompatibleEmbeddings,
 )
-from backend.app.services.knowledge_ingest import (
-    ingest_text_upload,
-    ingest_validated_snapshot,
-    parse_pdf_upload,
-)
 from backend.app.services.knowledge_vector import KnowledgeVectorError, search_knowledge_base
-from backend.app.services.weknora_reader import ParseResponseError
 from backend.db.knowledge_models import (
     KbRole,
     KnowledgeBase,
@@ -48,7 +32,15 @@ from backend.db.knowledge_models import (
     KnowledgeSource,
 )
 from backend.db.models import Role, User
-from backend.db.session import get_db, get_session_factory
+from backend.db.session import get_db
+from backend.docparser import (
+    SUPPORTED_EXTENSIONS,
+    DocParserError,
+    DocumentTooLargeError,
+    InvalidDocumentError,
+    RemoteParserError,
+    UnsupportedFormatError,
+)
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
@@ -210,44 +202,11 @@ def delete_knowledge_base(
             source_id=sid,
             settings=settings,
         )
-    # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite 与无外键的 WikiPage）。
-    from backend.db.connector_models import DataSourceConnector, SyncJob
+    # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite）。
     from backend.db.graph_models import KgEntity, KgRelation
-    from backend.db.wiki_models import WikiFolder, WikiPage, WikiRevision
 
     bind = session.get_bind()
     existing_tables = set(inspect(bind).get_table_names()) if bind is not None else set()
-    if WikiRevision.__tablename__ in existing_tables and WikiPage.__tablename__ in existing_tables:
-        page_ids = list(
-            session.scalars(
-                select(WikiPage.id).where(WikiPage.knowledge_base_id == knowledge_base_id)
-            ).all()
-        )
-        if page_ids:
-            session.execute(delete(WikiRevision).where(WikiRevision.page_id.in_(page_ids)))
-    if WikiPage.__tablename__ in existing_tables:
-        session.execute(delete(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id))
-    if WikiFolder.__tablename__ in existing_tables:
-        session.execute(delete(WikiFolder).where(WikiFolder.knowledge_base_id == knowledge_base_id))
-    if (
-        SyncJob.__tablename__ in existing_tables
-        and DataSourceConnector.__tablename__ in existing_tables
-    ):
-        conn_ids = list(
-            session.scalars(
-                select(DataSourceConnector.id).where(
-                    DataSourceConnector.knowledge_base_id == knowledge_base_id
-                )
-            ).all()
-        )
-        if conn_ids:
-            session.execute(delete(SyncJob).where(SyncJob.connector_id.in_(conn_ids)))
-    if DataSourceConnector.__tablename__ in existing_tables:
-        session.execute(
-            delete(DataSourceConnector).where(
-                DataSourceConnector.knowledge_base_id == knowledge_base_id
-            )
-        )
     if KgRelation.__tablename__ in existing_tables:
         session.execute(delete(KgRelation).where(KgRelation.knowledge_base_id == knowledge_base_id))
     if KgEntity.__tablename__ in existing_tables:
@@ -443,127 +402,6 @@ def search_literal(
     ]
 
 
-@router.post("/{knowledge_base_id}/sources", status_code=201)
-async def import_source(
-    knowledge_base_id: str,
-    file: UploadFile = File(...),
-    session: Session = Depends(get_db),
-    user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
-):
-    """Import one bounded UTF-8 text file; never accepts server-side paths."""
-    try:
-        if session.get(KnowledgeBase, knowledge_base_id) is None:
-            raise HTTPException(status_code=404, detail="知识库不存在")
-        data = await file.read(2 * 1024 * 1024 + 1)
-        if len(data) > 2 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="文件过大")
-        source = ingest_text_upload(
-            session, knowledge_base_id=knowledge_base_id, filename=file.filename or "", data=data
-        )
-        result = {"id": source.id, "filename": source.filename}
-        session.commit()
-        return result
-    except HTTPException:
-        session.rollback()
-        raise
-    except IntegrityError as exc:
-        session.rollback()
-        raise HTTPException(status_code=409, detail="导入冲突") from exc
-    except (ValueError, UnicodeError) as exc:
-        session.rollback()
-        raise HTTPException(status_code=400, detail="文件无效或已存在") from exc
-    except Exception:
-        session.rollback()
-        raise
-    finally:
-        await file.close()
-
-
-def authorize_pdf_import(token: str = Depends(oauth2_scheme)) -> tuple[str, str]:
-    """Authenticate in a short-lived session, released before parser work."""
-    with get_session_factory()() as session:
-        user = get_current_user(token=token, session=session)
-        if user.role != Role.admin:
-            raise HTTPException(status_code=403, detail="权限不足")
-        user_id = user.id
-    return token, user_id
-
-
-def persist_pdf_snapshot(
-    knowledge_base_id: str, filename: str, snapshot, auth: tuple[str, str]
-) -> dict:
-    """Own all import database operations and the transaction in one worker."""
-    with get_session_factory()() as session:
-        try:
-            token, initial_user_id = auth
-            user = get_current_user(token=token, session=session)
-            if user.id != initial_user_id:
-                raise HTTPException(
-                    status_code=401,
-                    detail="无效或过期的凭据",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            if user.role != Role.admin:
-                raise HTTPException(status_code=403, detail="权限不足")
-            if session.get(KnowledgeBase, knowledge_base_id) is None:
-                raise HTTPException(status_code=404, detail="知识库不存在")
-            source = ingest_validated_snapshot(
-                session,
-                knowledge_base_id=knowledge_base_id,
-                filename=filename,
-                source_sha256=snapshot.source_sha256,
-                snapshot=snapshot,
-            )
-            result = {"id": source.id, "filename": source.filename}
-            session.commit()
-            return result
-        except Exception:
-            session.rollback()
-            raise
-
-
-@router.post("/{knowledge_base_id}/sources/pdf", status_code=201)
-async def import_pdf_source(
-    knowledge_base_id: str,
-    file: UploadFile = File(...),
-    auth: tuple[str, str] = Depends(authorize_pdf_import),
-    settings=Depends(get_settings),
-):
-    """Opt-in isolated PDF import. Parser configuration is never client supplied."""
-    try:
-        if not settings.isolated_pdf_import_enabled:
-            raise HTTPException(status_code=404, detail="PDF 导入未启用")
-        if (
-            not settings.isolated_pdf_proto_dir.strip()
-            or not settings.isolated_pdf_grpc_address.strip()
-            or (settings.isolated_pdf_grpc_token and not settings.isolated_pdf_grpc_tls)
-        ):
-            raise HTTPException(status_code=503, detail="PDF 解析服务未配置")
-        data = await file.read(settings.isolated_pdf_max_bytes + 1)
-        if len(data) > settings.isolated_pdf_max_bytes:
-            raise HTTPException(status_code=413, detail="文件过大")
-        try:
-            snapshot = await run_in_threadpool(
-                parse_pdf_upload, filename=file.filename or "", data=data, settings=settings
-            )
-        except ParseResponseError as exc:
-            raise HTTPException(status_code=502, detail="PDF 解析服务返回无效结果") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="文件无效或导入失败") from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail="PDF 解析失败") from exc
-        try:
-            return await run_in_threadpool(
-                persist_pdf_snapshot, knowledge_base_id, file.filename or "", snapshot, auth
-            )
-        except IntegrityError as exc:
-            raise HTTPException(status_code=409, detail="导入冲突") from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="文件无效或导入失败") from exc
-    finally:
-        await file.close()
-
-
 @router.post("/{knowledge_base_id}/sources/upload", status_code=201)
 async def upload_unified_source(
     knowledge_base_id: str,
@@ -580,7 +418,7 @@ async def upload_unified_source(
         await file.close()
         raise HTTPException(status_code=400, detail="无效的文件名")
     ext = Path(raw_name).suffix.lower()
-    if ext not in SUPPORTED_UPLOAD_EXTENSIONS:
+    if ext not in SUPPORTED_EXTENSIONS:
         await file.close()
         raise HTTPException(status_code=400, detail=f"不支持的文件类型: {ext or '<none>'}")
     max_bytes = getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024)
@@ -625,15 +463,18 @@ async def upload_unified_source(
     except HTTPException:
         session.rollback()
         raise
-    except UnsupportedFormatError as exc:
+    except (UnsupportedFormatError, DocumentTooLargeError, InvalidDocumentError, ValueError) as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except (ParseResponseError, KnowledgeEmbeddingError, KnowledgeVectorError, IsolatedMilvusError):
+    except (
+        RemoteParserError,
+        DocParserError,
+        KnowledgeEmbeddingError,
+        KnowledgeVectorError,
+        IsolatedMilvusError,
+    ):
         session.rollback()
         raise HTTPException(status_code=502, detail="文档解析或向量索引失败") from None
-    except ValueError as exc:
-        session.rollback()
-        raise HTTPException(status_code=400, detail=str(exc)) from None
     finally:
         await file.close()
 

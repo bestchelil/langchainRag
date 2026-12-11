@@ -4,13 +4,11 @@ import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { DialogPlugin, MessagePlugin } from "tdesign-vue-next";
 
-import { getChunkStats } from "@/api/chunks";
 import { deleteKnowledgeBase } from "@/api/knowledge-base";
 import EmptyState from "@/components/EmptyState.vue";
 import { useAuthStore } from "@/stores/auth";
-import { DEFAULT_LEGACY_KB_ID, useKnowledgeStore } from "@/stores/knowledge";
+import { useKnowledgeStore } from "@/stores/knowledge";
 import { useUIStore } from "@/stores/ui";
-import type { MilvusChunkStats } from "@/types/api";
 import KnowledgeBaseEditorModal from "@/views/knowledge/KnowledgeBaseEditorModal.vue";
 
 const router = useRouter();
@@ -20,7 +18,6 @@ const kbStore = useKnowledgeStore();
 const uiStore = useUIStore();
 
 const keyword = ref("");
-const legacyStats = ref<MilvusChunkStats | null>(null);
 
 const filteredBases = computed(() => {
   const q = keyword.value.trim().toLowerCase();
@@ -60,11 +57,6 @@ function handleDeleteKb(id: string, name: string) {
 
 onMounted(async () => {
   await kbStore.loadBases(true);
-  try {
-    legacyStats.value = await getChunkStats();
-  } catch {
-    /* optional stats */
-  }
 });
 </script>
 
@@ -102,43 +94,10 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 主链路默认文档库卡片 -->
-      <div class="section-header">
-        <t-icon name="layers" size="15px" />
-        <span>主 RAG 文档库</span>
-      </div>
-      <div class="kb-card-wrap">
-        <div class="kb-card is-legacy" @click="openKb(DEFAULT_LEGACY_KB_ID, 'documents')">
-          <div class="card-header">
-            <div class="card-avatar is-green"><t-icon name="root-list" size="18px" /></div>
-            <div class="card-title-group">
-              <h3>{{ t("knowledge.defaultLegacyName") }}</h3>
-              <t-tag size="small" theme="success" variant="light">主链路 · Milvus + BM25</t-tag>
-            </div>
-          </div>
-          <p class="card-desc">{{ t("knowledge.defaultLegacyDesc") }}</p>
-          <div class="card-bottom">
-            <div class="card-stats">
-              <span>已索引 {{ legacyStats?.indexed_documents ?? "—" }} 篇</span>
-              <span>分块 {{ legacyStats?.total_chunks ?? "—" }}</span>
-              <span>维度 {{ legacyStats?.dimension ?? "—" }}</span>
-            </div>
-            <div class="card-quick-actions" @click.stop>
-              <t-button size="small" variant="text" @click="openKb(DEFAULT_LEGACY_KB_ID, 'chunks')">
-                分块看板
-              </t-button>
-              <t-button size="small" variant="text" theme="primary" @click="router.push('/platform/chat/ask')">
-                问答检索
-              </t-button>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- 隔离知识库列表 -->
       <div class="section-header">
         <t-icon name="book" size="15px" />
-        <span>隔离知识库</span>
+        <span>知识库列表</span>
         <span class="section-count">{{ filteredBases.length }}</span>
       </div>
 
@@ -188,10 +147,6 @@ onMounted(async () => {
                       <t-icon name="edit" size="15px" />
                       <span>编辑信息</span>
                     </button>
-                    <button type="button" class="popup-menu-item" @click="openKb(kb.id, 'wiki')">
-                      <t-icon name="file-paste" size="15px" />
-                      <span>Wiki 知识库</span>
-                    </button>
                     <button type="button" class="popup-menu-item" @click="openKb(kb.id, 'settings')">
                       <t-icon name="setting" size="15px" />
                       <span>成员与设置</span>
@@ -214,7 +169,7 @@ onMounted(async () => {
           <div class="card-bottom">
             <div class="card-quick-actions" @click.stop>
               <t-button size="small" variant="text" @click="openKb(kb.id, 'documents')">文档</t-button>
-              <t-button size="small" variant="text" @click="openKb(kb.id, 'wiki')">Wiki</t-button>
+              <t-button size="small" variant="text" @click="openKb(kb.id, 'chunks')">分块</t-button>
               <t-button size="small" variant="text" @click="openKb(kb.id, 'graph')">图谱</t-button>
               <t-button size="small" variant="text" theme="primary" @click="openKbChat(kb.id)">对话</t-button>
             </div>
