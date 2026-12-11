@@ -463,7 +463,10 @@ async def upload_unified_source(
     except HTTPException:
         session.rollback()
         raise
-    except (UnsupportedFormatError, DocumentTooLargeError, InvalidDocumentError, ValueError) as exc:
+    except DocumentTooLargeError as exc:
+        session.rollback()
+        raise HTTPException(status_code=413, detail=str(exc)) from None
+    except (UnsupportedFormatError, InvalidDocumentError, ValueError) as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except (

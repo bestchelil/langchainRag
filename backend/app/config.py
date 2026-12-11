@@ -136,7 +136,7 @@ class Settings(BaseSettings):
 
     # —— WeKnora docreader gRPC（统一多模态解析）——
     docreader_address: str = ""
-    docreader_engine: str = "builtin"
+    docreader_engine: str = "auto"
     docreader_tls: bool = False
     docreader_auth_token: str = ""
     docreader_proto_dir: str = ""
