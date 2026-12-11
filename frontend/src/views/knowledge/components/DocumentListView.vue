@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { DialogPlugin, MessagePlugin } from "tdesign-vue-next";
 
-import { deleteSource, listSources, uploadUnifiedSource } from "@/api/knowledge-base";
+import { deleteSource, listSources, retrySource, uploadUnifiedSource } from "@/api/knowledge-base";
 import EmptyState from "@/components/EmptyState.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useAuthStore } from "@/stores/auth";
@@ -18,6 +18,7 @@ const loading = ref(false);
 const errorText = ref("");
 const offset = ref(0);
 const pageSize = 50;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
 // 统一多格式上传对话框
 const uploadOpen = ref(false);
@@ -26,17 +27,39 @@ const asyncProcess = ref(false);
 const pickedFile = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
+const retryingId = ref<string | null>(null);
 
-async function loadSources(nextOffset = 0) {
-  loading.value = true;
+const IN_PROGRESS_STATUSES = new Set(["pending", "parsing", "chunked", "indexing", "processing"]);
+
+function clearPoll() {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+}
+
+function schedulePollIfNeeded() {
+  clearPoll();
+  if (sources.value.some((s) => s.status && IN_PROGRESS_STATUSES.has(s.status))) {
+    pollTimer = setTimeout(() => {
+      void loadSources(offset.value, true);
+    }, 2500);
+  }
+}
+
+async function loadSources(nextOffset = 0, silent = false) {
+  if (!silent) loading.value = true;
   errorText.value = "";
   try {
     sources.value = await listSources(props.kbId, nextOffset, pageSize, true);
     offset.value = nextOffset;
+    schedulePollIfNeeded();
   } catch (err) {
-    errorText.value = err instanceof ApiError ? err.message : "加载来源列表失败";
+    if (!silent) {
+      errorText.value = err instanceof ApiError ? err.message : "加载来源列表失败";
+    }
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -56,9 +79,13 @@ async function submitUpload() {
       engine: engine.value || undefined,
       asyncProcess: asyncProcess.value,
     });
-    MessagePlugin.success(
-      `已上传「${res.filename}」(${res.parent_count} 父块 / ${res.child_count} 子块 / 索引 ${res.indexed_count})`,
-    );
+    if (asyncProcess.value && res.status !== "ready") {
+      MessagePlugin.info(`「${res.filename}」已进入后台队列 (${res.status})，将自动刷新进度`);
+    } else {
+      MessagePlugin.success(
+        `已上传「${res.filename}」(${res.parent_count} 父块 / ${res.child_count} 子块 / 索引 ${res.indexed_count})`,
+      );
+    }
     uploadOpen.value = false;
     pickedFile.value = null;
     if (fileInput.value) fileInput.value.value = "";
@@ -67,6 +94,19 @@ async function submitUpload() {
     MessagePlugin.error(err instanceof ApiError ? err.message : "上传失败");
   } finally {
     uploading.value = false;
+  }
+}
+
+async function handleRetry(source: KnowledgeSourceItem) {
+  retryingId.value = source.id;
+  try {
+    const res = await retrySource(props.kbId, source.id, { asyncProcess: false });
+    MessagePlugin.success(`重试完成「${source.filename}」(${res.status})`);
+    await loadSources(offset.value);
+  } catch (err) {
+    MessagePlugin.error(err instanceof ApiError ? err.message : "重试失败");
+  } finally {
+    retryingId.value = null;
   }
 }
 
@@ -90,6 +130,7 @@ function confirmDelete(source: KnowledgeSourceItem) {
 }
 
 onMounted(() => void loadSources(0));
+onBeforeUnmount(() => clearPoll());
 </script>
 
 <template>
@@ -125,6 +166,7 @@ onMounted(() => void loadSources(0));
           <tr>
             <th>文件名</th>
             <th>来源类型</th>
+            <th>分块 / 向量</th>
             <th>状态</th>
             <th>ID</th>
             <th class="col-act">操作</th>
@@ -133,15 +175,32 @@ onMounted(() => void loadSources(0));
         <tbody>
           <tr v-for="src in sources" :key="src.id">
             <td class="cell-name">{{ src.filename }}</td>
-            <td><t-tag size="small" variant="outline">{{ src.source_type || "upload" }}</t-tag></td>
+            <td>
+              <t-tag size="small" variant="outline">{{ src.parser_engine || src.source_type || "upload" }}</t-tag>
+            </td>
+            <td class="mono">
+              {{ src.parent_count ?? 0 }}P / {{ src.child_count ?? 0 }}C · {{ src.indexed_chunk_count ?? 0 }}vec
+            </td>
             <td>
               <StatusBadge :status="src.status || 'ready'" />
-              <div v-if="src.error_message" class="err-msg">{{ src.error_message }}</div>
+              <div v-if="src.error_message" class="err-msg">
+                <span v-if="src.failed_stage">[{{ src.failed_stage }}] </span>{{ src.error_message }}
+              </div>
             </td>
             <td class="mono">{{ src.id }}</td>
             <td class="col-act">
               <t-space size="small">
                 <t-button size="small" variant="text" @click="emit('inspectSource', src.id)">查看分块</t-button>
+                <t-button
+                  v-if="authStore.canUpload && src.status === 'failed'"
+                  size="small"
+                  variant="text"
+                  theme="warning"
+                  :loading="retryingId === src.id"
+                  @click="handleRetry(src)"
+                >
+                  重试
+                </t-button>
                 <t-button v-if="authStore.canUpload" size="small" variant="text" theme="danger" @click="confirmDelete(src)">删除</t-button>
               </t-space>
             </td>
@@ -171,10 +230,11 @@ onMounted(() => void loadSources(0));
           <t-select v-model="engine" clearable placeholder="自动（docreader / 本地兜底）">
             <t-option value="builtin" label="WeKnora builtin" />
             <t-option value="opendataloader" label="OpenDataLoader" />
+            <t-option value="local" label="本地引擎 (local)" />
           </t-select>
         </t-form-item>
         <t-form-item>
-          <t-checkbox v-model="asyncProcess">提交后由 Celery 后台异步完成向量与图谱后续处理</t-checkbox>
+          <t-checkbox v-model="asyncProcess">提交后由 Celery 后台异步完成解析与向量化处理</t-checkbox>
         </t-form-item>
 
         <t-form-item label="选择文件">

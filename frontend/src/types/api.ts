@@ -160,7 +160,12 @@ export interface KnowledgeSourceItem {
   filename: string;
   source_type?: string;
   status?: string;
+  failed_stage?: string | null;
   error_message?: string | null;
+  parent_count?: number;
+  child_count?: number;
+  indexed_chunk_count?: number;
+  parser_engine?: string | null;
 }
 
 export interface UnifiedUploadResult {

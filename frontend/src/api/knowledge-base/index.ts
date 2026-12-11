@@ -67,6 +67,20 @@ export const deleteSource = (id: string, sourceId: string) =>
     `${kbPath(id)}/sources/${encodeURIComponent(sourceId)}`,
   );
 
+export const retrySource = (
+  id: string,
+  sourceId: string,
+  options: { asyncProcess?: boolean; forceReparse?: boolean } = {},
+) => {
+  const params = new URLSearchParams();
+  if (options.asyncProcess) params.set("async_process", "true");
+  if (options.forceReparse) params.set("force_reparse", "true");
+  const qs = params.toString();
+  return apiPost<UnifiedUploadResult>(
+    `${kbPath(id)}/sources/${encodeURIComponent(sourceId)}/retry${qs ? `?${qs}` : ""}`,
+  );
+};
+
 export const reindexKnowledgeBase = (id: string) =>
   apiPost<{ generation: number; indexed_count: number }>(`${kbPath(id)}/reindex`);
 

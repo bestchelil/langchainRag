@@ -5,19 +5,23 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import delete, func, inspect, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
 from backend.app.security import require_kb_role, require_role
-from backend.app.services.ingestion.pipeline import ingest_kb_document
+from backend.app.services.ingestion.pipeline import stage_kb_source
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend, IsolatedMilvusError
 from backend.app.services.kb_pipeline import (
+    PipelineStageError,
+    SourceBusyError,
+    SourceDeletionError,
     delete_kb_source,
-    process_kb_source_post_ingest,
+    mark_source_failed,
     process_kb_source_task,
     reindex_knowledge_base,
+    run_kb_source_pipeline,
 )
 from backend.app.services.knowledge_embedding import (
     KnowledgeEmbeddingError,
@@ -45,6 +49,35 @@ from backend.docparser import (
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
 
+class ChunkConfigPayload(BaseModel):
+    parent_chunk_size: int | None = Field(default=None, ge=200, le=8000)
+    parent_chunk_overlap: int | None = Field(default=None, ge=0, le=2000)
+    child_chunk_size: int | None = Field(default=None, ge=50, le=2000)
+    child_chunk_overlap: int | None = Field(default=None, ge=0, le=500)
+
+    @model_validator(mode="after")
+    def _validate_relations(self) -> "ChunkConfigPayload":
+        if (
+            self.parent_chunk_size is not None
+            and self.child_chunk_size is not None
+            and self.child_chunk_size > self.parent_chunk_size
+        ):
+            raise ValueError("child_chunk_size 不能大于 parent_chunk_size")
+        if (
+            self.parent_chunk_size is not None
+            and self.parent_chunk_overlap is not None
+            and self.parent_chunk_overlap >= self.parent_chunk_size
+        ):
+            raise ValueError("parent_chunk_overlap 必须小于 parent_chunk_size")
+        if (
+            self.child_chunk_size is not None
+            and self.child_chunk_overlap is not None
+            and self.child_chunk_overlap >= self.child_chunk_size
+        ):
+            raise ValueError("child_chunk_overlap 必须小于 child_chunk_size")
+        return self
+
+
 class CreateKnowledgeBase(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
@@ -53,7 +86,7 @@ class CreateKnowledgeBase(BaseModel):
 class UpdateKnowledgeBase(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
-    chunk_config: dict[str, Any] | None = None
+    chunk_config: ChunkConfigPayload | None = None
     retrieval_config: dict[str, Any] | None = None
 
 
@@ -160,7 +193,15 @@ def update_knowledge_base(
     if payload.description is not None:
         kb.description = payload.description
     if payload.chunk_config is not None:
-        kb.chunk_config = payload.chunk_config
+        chunk_updates = payload.chunk_config.model_dump(exclude_none=True)
+        merged_cfg = {**(kb.chunk_config or {}), **chunk_updates}
+        p_size = int(merged_cfg.get("parent_chunk_size", 1200))
+        p_ov = int(merged_cfg.get("parent_chunk_overlap", 0))
+        c_size = int(merged_cfg.get("child_chunk_size", 250))
+        c_ov = int(merged_cfg.get("child_chunk_overlap", 50))
+        if c_size > p_size or p_ov >= p_size or c_ov >= c_size:
+            raise HTTPException(status_code=422, detail="chunk_config 分块大小与重叠参数冲突")
+        kb.chunk_config = chunk_updates
     if payload.retrieval_config is not None:
         kb.retrieval_config = payload.retrieval_config
     session.commit()
@@ -402,17 +443,80 @@ def search_literal(
     ]
 
 
+def _count_source_assets(asset_root: Path, knowledge_base_id: str, source: KnowledgeSource) -> int:
+    img_dir = (asset_root / knowledge_base_id / source.id).resolve()
+    if not img_dir.is_dir():
+        return 0
+    return sum(1 for p in img_dir.iterdir() if p.is_file() and p.name != source.raw_asset_name)
+
+
+def _serialize_source_meta(source: KnowledgeSource) -> dict[str, Any]:
+    return {
+        "id": source.id,
+        "filename": source.filename,
+        "source_type": source.source_type,
+        "status": source.status,
+        "failed_stage": source.failed_stage,
+        "error_message": source.error_message,
+        "parent_count": int(source.parent_count or 0),
+        "child_count": int(source.child_count or 0),
+        "indexed_chunk_count": int(source.indexed_chunk_count or 0),
+        "parser_engine": source.parser_engine,
+        "created_at": source.created_at.isoformat() if source.created_at else None,
+    }
+
+
+def _http_error_for_pipeline_cause(cause: Exception) -> HTTPException:
+    if isinstance(cause, (UnsupportedFormatError, InvalidDocumentError)):
+        return HTTPException(status_code=400, detail=str(cause))
+    if isinstance(cause, DocumentTooLargeError):
+        return HTTPException(status_code=413, detail=str(cause))
+    if isinstance(cause, ValueError):
+        return HTTPException(status_code=400, detail=str(cause))
+    if isinstance(
+        cause,
+        (
+            RemoteParserError,
+            DocParserError,
+            KnowledgeEmbeddingError,
+            KnowledgeVectorError,
+            IsolatedMilvusError,
+        ),
+    ):
+        return HTTPException(status_code=502, detail="文档解析或向量索引失败")
+    return HTTPException(status_code=500, detail="文档入库处理失败")
+
+
+def _enqueue_kb_source_task(
+    session: Session,
+    *,
+    knowledge_base_id: str,
+    source_id: str,
+    engine: str | None,
+) -> None:
+    try:
+        if engine is not None:
+            process_kb_source_task.delay(knowledge_base_id, source_id, engine)
+        else:
+            process_kb_source_task.delay(knowledge_base_id, source_id)
+    except Exception as exc:
+        mark_source_failed(session, source_id=source_id, stage="queue", exc=exc)
+        session.commit()
+        raise HTTPException(status_code=503, detail="异步入库队列不可用，请稍后重试") from None
+
+
 @router.post("/{knowledge_base_id}/sources/upload", status_code=201)
 async def upload_unified_source(
     knowledge_base_id: str,
     file: UploadFile = File(...),
     engine: str | None = Query(default=None),
     async_process: bool = Query(default=False),
+    force_reparse: bool = Query(default=False),
     session: Session = Depends(get_db),
     user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
     settings=Depends(get_settings),
 ):
-    """Unified multi-format upload: parse via docreader/local fallback, save assets & index."""
+    """Unified multi-format upload: stage raw file, then parse/chunk/index sync or async."""
     raw_name = (file.filename or "").strip()
     if not raw_name or len(raw_name) > 255 or "/" in raw_name or "\\" in raw_name:
         await file.close()
@@ -429,55 +533,92 @@ async def upload_unified_source(
         if len(data) > max_bytes:
             raise HTTPException(status_code=413, detail="文件过大")
         asset_root = Path(getattr(settings, "kb_asset_dir", Path("data/kb_assets")))
-        result = ingest_kb_document(
+        src, should_process = stage_kb_source(
             session,
             knowledge_base_id=knowledge_base_id,
             filename=raw_name,
             content=data,
             settings=settings,
             asset_root=asset_root,
-            engine=engine,
+            force_reparse=force_reparse,
         )
-        indexed_count = 0
+        if not should_process:
+            session.commit()
+            return {
+                "id": src.id,
+                "filename": src.filename,
+                "status": src.status,
+                "failed_stage": src.failed_stage,
+                "parent_count": int(src.parent_count or 0),
+                "child_count": int(src.child_count or 0),
+                "image_count": _count_source_assets(asset_root, knowledge_base_id, src),
+                "indexed_count": int(src.indexed_chunk_count or 0),
+                "parser_engine": src.parser_engine,
+            }
+
         if async_process:
             session.commit()
-            process_kb_source_task.delay(knowledge_base_id, result.source_id)
-        else:
-            post = process_kb_source_post_ingest(
+            _enqueue_kb_source_task(
                 session,
                 knowledge_base_id=knowledge_base_id,
-                source_id=result.source_id,
-                settings=settings,
+                source_id=src.id,
+                engine=engine,
             )
-            indexed_count = int(post.get("indexed_count", 0))
+            return {
+                "id": src.id,
+                "filename": src.filename,
+                "status": src.status,
+                "failed_stage": src.failed_stage,
+                "parent_count": int(src.parent_count or 0),
+                "child_count": int(src.child_count or 0),
+                "image_count": 0,
+                "indexed_count": int(src.indexed_chunk_count or 0),
+                "parser_engine": src.parser_engine,
+            }
+
+        session.commit()
+        try:
+            res = run_kb_source_pipeline(
+                session,
+                knowledge_base_id=knowledge_base_id,
+                source_id=src.id,
+                settings=settings,
+                engine=engine,
+                force_reparse=force_reparse,
+            )
             session.commit()
+        except PipelineStageError as wrapper:
+            session.rollback()
+            mark_source_failed(session, source_id=src.id, stage=wrapper.stage, exc=wrapper.cause)
+            session.commit()
+            raise _http_error_for_pipeline_cause(wrapper.cause) from None
+
+        session.refresh(src)
         return {
-            "id": result.source_id,
-            "filename": raw_name,
-            "status": result.status,
-            "parent_count": result.parent_count,
-            "child_count": result.child_count,
-            "image_count": result.image_count,
-            "indexed_count": indexed_count,
+            "id": src.id,
+            "filename": src.filename,
+            "status": res["status"],
+            "failed_stage": None,
+            "parent_count": int(res.get("parent_count", 0)),
+            "child_count": int(res.get("child_count", 0)),
+            "image_count": _count_source_assets(asset_root, knowledge_base_id, src),
+            "indexed_count": int(res.get("indexed_count", 0)),
+            "parser_engine": res.get("parser_engine"),
         }
     except HTTPException:
-        session.rollback()
         raise
+    except (UnsupportedFormatError, InvalidDocumentError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     except DocumentTooLargeError as exc:
         session.rollback()
         raise HTTPException(status_code=413, detail=str(exc)) from None
-    except (UnsupportedFormatError, InvalidDocumentError, ValueError) as exc:
+    except (SourceBusyError, RuntimeError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except ValueError as exc:
         session.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    except (
-        RemoteParserError,
-        DocParserError,
-        KnowledgeEmbeddingError,
-        KnowledgeVectorError,
-        IsolatedMilvusError,
-    ):
-        session.rollback()
-        raise HTTPException(status_code=502, detail="文档解析或向量索引失败") from None
     finally:
         await file.close()
 
@@ -519,12 +660,19 @@ def delete_source_endpoint(
     settings=Depends(get_settings),
 ):
     """Delete source, chunks, local assets, and isolated Milvus vectors."""
-    deleted = delete_kb_source(
-        session,
-        knowledge_base_id=knowledge_base_id,
-        source_id=source_id,
-        settings=settings,
-    )
+    try:
+        deleted = delete_kb_source(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=source_id,
+            settings=settings,
+        )
+    except SourceBusyError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except SourceDeletionError as exc:
+        session.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from None
     if not deleted:
         raise HTTPException(status_code=404, detail="来源不存在")
     session.commit()
@@ -580,16 +728,114 @@ def list_sources(
     # Never expose internal artifact paths, filesystem paths or source hashes.
     if not include_meta:
         return [{"id": row.id, "filename": row.filename} for row in rows]
-    return [
-        {
-            "id": row.id,
-            "filename": row.filename,
-            "source_type": row.source_type,
-            "status": row.status,
-            "error_message": row.error_message,
-        }
-        for row in rows
-    ]
+    return [_serialize_source_meta(row) for row in rows]
+
+
+@router.get("/{knowledge_base_id}/sources/{source_id}")
+def get_source_detail(
+    knowledge_base_id: str,
+    source_id: str,
+    session: Session = Depends(get_db),
+    user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor, KbRole.viewer)),
+):
+    """Fetch single source pipeline status and chunk/vector counters."""
+    source = session.scalar(
+        select(KnowledgeSource).where(
+            KnowledgeSource.id == source_id,
+            KnowledgeSource.knowledge_base_id == knowledge_base_id,
+            KnowledgeSource.status != "deleted",
+        )
+    )
+    if source is None:
+        raise HTTPException(status_code=404, detail="来源不存在")
+    return _serialize_source_meta(source)
+
+
+@router.post("/{knowledge_base_id}/sources/{source_id}/retry")
+def retry_source_endpoint(
+    knowledge_base_id: str,
+    source_id: str,
+    async_process: bool = Query(default=False),
+    force_reparse: bool = Query(default=False),
+    engine: str | None = Query(default=None),
+    session: Session = Depends(get_db),
+    user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
+    settings=Depends(get_settings),
+):
+    """Retry a failed source (resuming from chunked if applicable) or force reparse."""
+    source = session.scalar(
+        select(KnowledgeSource).where(
+            KnowledgeSource.id == source_id,
+            KnowledgeSource.knowledge_base_id == knowledge_base_id,
+            KnowledgeSource.status != "deleted",
+        )
+    )
+    if source is None:
+        raise HTTPException(status_code=404, detail="来源不存在")
+    if source.status in {"pending", "parsing", "indexing", "deleting"}:
+        raise HTTPException(status_code=409, detail="文档正在处理中，请稍后再试")
+    if source.status == "ready" and not force_reparse:
+        return _serialize_source_meta(source)
+
+    has_chunks = (
+        session.scalar(
+            select(KnowledgeChunk.id).where(KnowledgeChunk.source_id == source_id).limit(1)
+        )
+        is not None
+    )
+    can_resume_indexing = (
+        not force_reparse
+        and has_chunks
+        and (source.status == "chunked" or source.failed_stage == "indexing")
+    )
+    if not can_resume_indexing:
+        asset_root = Path(getattr(settings, "kb_asset_dir", Path("data/kb_assets")))
+        raw_name = source.raw_asset_name or f"raw{Path(source.filename).suffix.lower()}"
+        source_dir = (asset_root / knowledge_base_id / source.id).resolve()
+        raw_path = (source_dir / raw_name).resolve()
+        if raw_path.parent != source_dir or not raw_path.is_file():
+            raise HTTPException(status_code=422, detail="原始源文件已丢失，请重新上传")
+
+    if can_resume_indexing:
+        source.status = "chunked"
+    else:
+        source.status = "pending"
+    source.failed_stage = None
+    source.error_message = None
+
+    if async_process:
+        session.commit()
+        _enqueue_kb_source_task(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=source.id,
+            engine=engine,
+        )
+        session.refresh(source)
+        return _serialize_source_meta(source)
+
+    session.commit()
+    try:
+        run_kb_source_pipeline(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=source.id,
+            settings=settings,
+            engine=engine,
+            force_reparse=force_reparse,
+        )
+        session.commit()
+    except PipelineStageError as wrapper:
+        session.rollback()
+        mark_source_failed(session, source_id=source.id, stage=wrapper.stage, exc=wrapper.cause)
+        session.commit()
+        raise _http_error_for_pipeline_cause(wrapper.cause) from None
+    except SourceBusyError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+
+    session.refresh(source)
+    return _serialize_source_meta(source)
 
 
 @router.get("/{knowledge_base_id}/sources/{source_id}/chunks")
