@@ -4,8 +4,6 @@ import { defineStore } from "pinia";
 import { listKnowledgeBases } from "@/api/knowledge-base";
 import type { KnowledgeBaseItem } from "@/types/api";
 
-export const DEFAULT_LEGACY_KB_ID = "__default_legacy__";
-
 export const useKnowledgeStore = defineStore("knowledge", () => {
   const bases = ref<KnowledgeBaseItem[]>([]);
   const loading = ref(false);

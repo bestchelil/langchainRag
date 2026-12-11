@@ -3,23 +3,64 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.services.chunker import chunk_parent_child_spans, format_context_header
-from backend.app.services.ingestion.unified_parser import parse_document_bytes
-from backend.app.services.weknora_reader import ParsedDocument, ParsedImage, SourceSpan
-from backend.db.knowledge_models import KnowledgeChunk, KnowledgeSource
+from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
+from backend.docparser import (
+    EngineType,
+    ParsedDocument,
+    ParsedImage,
+    ParserConfig,
+    SourceSpan,
+    parse_document,
+)
+from backend.docparser.validator import validate_and_sniff
 
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+_VALID_ENGINES = frozenset({"auto", "local", "builtin", "opendataloader"})
+
+
+def build_parser_config(settings: Any, *, engine: str | None = None) -> ParserConfig:
+    """将全局 Settings 与请求级 engine 映射为 docparser 独立配置对象。"""
+    raw_engine = (
+        str(engine or "").strip()
+        or str(getattr(settings, "docreader_engine", "auto") or "").strip()
+        or "auto"
+    ).lower()
+
+    if raw_engine not in _VALID_ENGINES:
+        raise ValueError(f"不支持的 docparser engine: {raw_engine}")
+    chosen_engine = cast(EngineType, raw_engine)
+
+    return ParserConfig(
+        engine=chosen_engine,
+        max_file_bytes=int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024)),
+        layout_grouping_enabled=bool(getattr(settings, "layout_grouping_enabled", False)),
+        layout_max_chars=int(getattr(settings, "layout_max_chars", 1200)),
+        extract_pdf_images=bool(getattr(settings, "extract_pdf_images", True)),
+        docreader_address=str(getattr(settings, "docreader_address", "") or "").strip(),
+        docreader_proto_dir=str(getattr(settings, "docreader_proto_dir", "") or "").strip(),
+        docreader_tls=bool(getattr(settings, "docreader_tls", False)),
+        docreader_auth_token=str(getattr(settings, "docreader_auth_token", "") or "").strip(),
+        docreader_timeout=float(getattr(settings, "docreader_timeout", 1800.0)),
+        allow_local_fallback=bool(
+            getattr(
+                settings,
+                "docreader_allow_local_fallback",
+                getattr(settings, "allow_local_fallback", False),
+            )
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -104,9 +145,9 @@ def build_kb_vlm_fn(settings: Any) -> Callable[[ParsedImage], str] | None:
     """Build synchronous image caption callable when KB VLM is configured and enabled."""
     if not getattr(settings, "kb_vlm_enabled", False):
         return None
-    base_url = getattr(settings, "kb_vlm_base_url", "").strip()
-    api_key = getattr(settings, "kb_vlm_api_key", "").strip()
-    model = getattr(settings, "kb_vlm_model", "").strip()
+    base_url = str(getattr(settings, "kb_vlm_base_url", "") or "").strip()
+    api_key = str(getattr(settings, "kb_vlm_api_key", "") or "").strip()
+    model = str(getattr(settings, "kb_vlm_model", "") or "").strip()
     if not (base_url and api_key and model):
         return None
 
@@ -160,6 +201,26 @@ def build_kb_vlm_fn(settings: Any) -> Callable[[ParsedImage], str] | None:
     return _caption
 
 
+def _resolve_chunk_params(
+    settings: Any, chunk_config: dict[str, Any] | None
+) -> tuple[int, int, int, int]:
+    """优先使用知识库级 chunk_config，缺失字段回退到全局 Settings。"""
+    cfg = chunk_config or {}
+
+    def _pick(key: str, default: int) -> int:
+        val = cfg.get(key)
+        if val is not None:
+            return int(val)
+        return int(getattr(settings, key, default))
+
+    return (
+        _pick("parent_chunk_size", 1200),
+        _pick("parent_chunk_overlap", 0),
+        _pick("child_chunk_size", 250),
+        _pick("child_chunk_overlap", 50),
+    )
+
+
 def populate_source_chunks_from_parsed(
     session: Session,
     *,
@@ -169,6 +230,7 @@ def populate_source_chunks_from_parsed(
     parsed: ParsedDocument,
     settings: Any,
     asset_root: Path,
+    chunk_config: dict[str, Any] | None = None,
     vlm_fn: Callable[[ParsedImage], str] | None = None,
 ) -> tuple[int, int, int]:
     """Store images, rewrite URLs/spans, split protected parent/child chunks & VLM captions."""
@@ -189,12 +251,15 @@ def populate_source_chunks_from_parsed(
         parsed.markdown, parsed.sources, url_map
     )
 
+    parent_size, parent_overlap, child_size, child_overlap = _resolve_chunk_params(
+        settings, chunk_config
+    )
     parents = chunk_parent_child_spans(
         markdown,
-        parent_size=getattr(settings, "parent_chunk_size", 1200),
-        parent_overlap=getattr(settings, "parent_chunk_overlap", 0),
-        child_size=getattr(settings, "child_chunk_size", 250),
-        child_overlap=getattr(settings, "child_chunk_overlap", 50),
+        parent_size=parent_size,
+        parent_overlap=parent_overlap,
+        child_size=child_size,
+        child_overlap=child_overlap,
     )
 
     seq = 0
@@ -291,6 +356,131 @@ def populate_source_chunks_from_parsed(
     return parent_count, child_count, len(stored_images)
 
 
+def stage_kb_source(
+    session: Session,
+    *,
+    knowledge_base_id: str,
+    filename: str,
+    content: bytes,
+    settings: Any,
+    asset_root: Path,
+    force_reparse: bool = False,
+) -> tuple[KnowledgeSource, bool]:
+    """校验上传文件、按 sha256 判重并将原文件安全落盘，返回 (source, should_process)。"""
+    max_bytes = int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024))
+    validated = validate_and_sniff(content, filename=filename, max_file_bytes=max_bytes)
+
+    existing = session.scalar(
+        select(KnowledgeSource).where(
+            KnowledgeSource.knowledge_base_id == knowledge_base_id,
+            KnowledgeSource.source_sha256 == validated.sha256,
+        )
+    )
+
+    if existing is not None:
+        if existing.status == "deleting":
+            raise RuntimeError("文档正在删除中，请稍后再重新上传")
+        if not force_reparse and existing.status not in {"failed", "deleted"}:
+            return existing, False
+        src = existing
+        src.filename = validated.filename
+        src.status = "pending"
+        src.failed_stage = None
+        src.error_message = None
+        src.parent_count = 0
+        src.child_count = 0
+        src.indexed_chunk_count = 0
+        src.parser_engine = None
+        session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
+        session.flush()
+    else:
+        src = KnowledgeSource(
+            knowledge_base_id=knowledge_base_id,
+            filename=validated.filename,
+            source_sha256=validated.sha256,
+            artifact_path=f"kb:{knowledge_base_id}/{validated.sha256}",
+            source_type="upload",
+            status="pending",
+        )
+        session.add(src)
+        session.flush()
+
+    raw_dir = (asset_root / knowledge_base_id / src.id).resolve()
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    raw_name = f"raw{validated.ext}"
+    (raw_dir / raw_name).write_bytes(validated.content)
+    src.raw_asset_name = raw_name
+    session.flush()
+    return src, True
+
+
+def parse_and_chunk_staged_source(
+    session: Session,
+    *,
+    kb: KnowledgeBase | None,
+    source: KnowledgeSource,
+    settings: Any,
+    asset_root: Path,
+    engine: str | None = None,
+    vlm_fn: Callable[[ParsedImage], str] | None = None,
+) -> IngestPipelineResult:
+    """读取已暂存的源文件，推进状态 parsing -> docparser 解析 -> 父子切分 -> chunked。"""
+    cfg = build_parser_config(settings, engine=engine)
+    source.status = "parsing"
+    source.failed_stage = None
+    source.error_message = None
+    source.parser_engine = cfg.engine
+    session.flush()
+
+    raw_name = source.raw_asset_name or f"raw{Path(source.filename).suffix.lower()}"
+    source_dir = (asset_root / source.knowledge_base_id / source.id).resolve()
+    raw_path = (source_dir / raw_name).resolve()
+    if raw_path.parent != source_dir or not raw_path.is_file():
+        raise FileNotFoundError(f"staged raw file missing for source {source.id}")
+    raw_bytes = raw_path.read_bytes()
+
+    parsed: ParsedDocument = parse_document(raw_bytes, filename=source.filename, config=cfg)
+    actual_engine = str((parsed.metadata or {}).get("engine") or cfg.engine).strip()
+    if actual_engine:
+        source.parser_engine = actual_engine[:32]
+
+    session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source.id))
+    session.flush()
+
+    if source_dir.is_dir():
+        for entry in source_dir.iterdir():
+            if entry.name == raw_name:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+
+    chunk_config = kb.chunk_config if kb is not None else None
+    parent_count, child_count, image_count = populate_source_chunks_from_parsed(
+        session,
+        src=source,
+        knowledge_base_id=source.knowledge_base_id,
+        filename=source.filename,
+        parsed=parsed,
+        settings=settings,
+        asset_root=asset_root,
+        chunk_config=chunk_config,
+        vlm_fn=vlm_fn,
+    )
+    source.parent_count = parent_count
+    source.child_count = child_count
+    source.status = "chunked"
+    session.flush()
+    return IngestPipelineResult(
+        source_id=source.id,
+        parent_count=parent_count,
+        child_count=child_count,
+        image_count=image_count,
+        status=source.status,
+    )
+
+
 def ingest_kb_document(
     session: Session,
     *,
@@ -302,70 +492,45 @@ def ingest_kb_document(
     vlm_fn: Callable[[ParsedImage], str] | None = None,
     engine: str | None = None,
     force_reparse: bool = False,
+    kb: KnowledgeBase | None = None,
 ) -> IngestPipelineResult:
-    """Parse bytes, persist assets, rewrite URLs, and store span-accurate parent/child chunks."""
-    sha256 = hashlib.sha256(content).hexdigest()
-    existing = session.scalar(
-        select(KnowledgeSource).where(
-            KnowledgeSource.knowledge_base_id == knowledge_base_id,
-            KnowledgeSource.source_sha256 == sha256,
-        )
+    """暂存、解析并完成父子切分，推进到 chunked 状态（向量化前阶段）。"""
+    src, should_process = stage_kb_source(
+        session,
+        knowledge_base_id=knowledge_base_id,
+        filename=filename,
+        content=content,
+        settings=settings,
+        asset_root=asset_root,
+        force_reparse=force_reparse,
     )
-    if existing is not None and not force_reparse and existing.status != "deleted":
+    if not should_process:
         chunks = list(
             session.scalars(
-                select(KnowledgeChunk).where(KnowledgeChunk.source_id == existing.id)
+                select(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id)
             ).all()
         )
-        img_dir = (asset_root / knowledge_base_id / existing.id).resolve()
-        img_count = sum(1 for _ in img_dir.iterdir()) if img_dir.is_dir() else 0
+        img_dir = (asset_root / knowledge_base_id / src.id).resolve()
+        img_count = (
+            sum(1 for p in img_dir.iterdir() if p.is_file() and p.name != src.raw_asset_name)
+            if img_dir.is_dir()
+            else 0
+        )
         return IngestPipelineResult(
-            source_id=existing.id,
+            source_id=src.id,
             parent_count=sum(1 for c in chunks if c.chunk_role == "parent"),
             child_count=sum(1 for c in chunks if c.chunk_role != "parent"),
             image_count=img_count,
-            status=existing.status,
+            status=src.status,
         )
 
-    parsed: ParsedDocument = parse_document_bytes(
-        content, filename=filename, settings=settings, engine=engine
-    )
-
-    if existing is not None:
-        src = existing
-        src.filename = filename
-        src.status = "processing"
-        src.error_message = None
-        session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
-        session.flush()
-    else:
-        src = KnowledgeSource(
-            knowledge_base_id=knowledge_base_id,
-            filename=filename,
-            source_sha256=sha256,
-            artifact_path=f"kb:{knowledge_base_id}/{sha256}",
-            source_type="upload",
-            status="processing",
-        )
-        session.add(src)
-        session.flush()
-
-    parent_count, child_count, image_count = populate_source_chunks_from_parsed(
+    resolved_kb = kb if kb is not None else session.get(KnowledgeBase, knowledge_base_id)
+    return parse_and_chunk_staged_source(
         session,
-        src=src,
-        knowledge_base_id=knowledge_base_id,
-        filename=filename,
-        parsed=parsed,
+        kb=resolved_kb,
+        source=src,
         settings=settings,
         asset_root=asset_root,
+        engine=engine,
         vlm_fn=vlm_fn,
-    )
-    src.status = "ready"
-    session.flush()
-    return IngestPipelineResult(
-        source_id=src.id,
-        parent_count=parent_count,
-        child_count=child_count,
-        image_count=image_count,
-        status=src.status,
     )

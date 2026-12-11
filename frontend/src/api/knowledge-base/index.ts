@@ -48,18 +48,6 @@ export const listSources = (id: string, offset = 0, limit = 50, includeMeta = tr
     `${kbPath(id)}/sources?limit=${limit}&offset=${offset}&include_meta=${includeMeta}`,
   );
 
-export const uploadSourceText = (id: string, file: File) => {
-  const form = new FormData();
-  form.append("file", file);
-  return apiUpload<KnowledgeSourceItem>(`${kbPath(id)}/sources`, form);
-};
-
-export const uploadSourcePdf = (id: string, file: File) => {
-  const form = new FormData();
-  form.append("file", file);
-  return apiUpload<KnowledgeSourceItem>(`${kbPath(id)}/sources/pdf`, form);
-};
-
 export const uploadUnifiedSource = (
   id: string,
   file: File,
@@ -78,6 +66,20 @@ export const deleteSource = (id: string, sourceId: string) =>
   apiDelete<{ deleted: boolean; source_id: string }>(
     `${kbPath(id)}/sources/${encodeURIComponent(sourceId)}`,
   );
+
+export const retrySource = (
+  id: string,
+  sourceId: string,
+  options: { asyncProcess?: boolean; forceReparse?: boolean } = {},
+) => {
+  const params = new URLSearchParams();
+  if (options.asyncProcess) params.set("async_process", "true");
+  if (options.forceReparse) params.set("force_reparse", "true");
+  const qs = params.toString();
+  return apiPost<UnifiedUploadResult>(
+    `${kbPath(id)}/sources/${encodeURIComponent(sourceId)}/retry${qs ? `?${qs}` : ""}`,
+  );
+};
 
 export const reindexKnowledgeBase = (id: string) =>
   apiPost<{ generation: number; indexed_count: number }>(`${kbPath(id)}/reindex`);

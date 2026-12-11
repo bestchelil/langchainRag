@@ -12,8 +12,15 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
-from backend.app.services.extractor import Block
+
+class Block(Protocol):
+    page: int | None
+    bbox: tuple[float, float, float, float] | None
+    block_type: str
+    text: str
+    anchor_id: str | None
 
 # 中文结构感知切分用的分隔符，按优先级从高到低排列。
 _SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", "，", "、", " "]

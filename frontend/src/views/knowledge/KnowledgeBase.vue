@@ -4,31 +4,24 @@ import { useRoute, useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 
 import { getKnowledgeBaseDetail } from "@/api/knowledge-base";
-import { DEFAULT_LEGACY_KB_ID, useKnowledgeStore } from "@/stores/knowledge";
+import { useKnowledgeStore } from "@/stores/knowledge";
 import type { KnowledgeBaseDetail } from "@/types/api";
 import ChunkRetrievalView from "@/views/knowledge/components/ChunkRetrievalView.vue";
 import DocumentListView from "@/views/knowledge/components/DocumentListView.vue";
 import GraphExplorerView from "@/views/knowledge/components/GraphExplorerView.vue";
-import LegacyChunksPanel from "@/views/knowledge/components/LegacyChunksPanel.vue";
-import LegacyDocumentsPanel from "@/views/knowledge/components/LegacyDocumentsPanel.vue";
-import DataSourceSettings from "@/views/knowledge/settings/DataSourceSettings.vue";
 import KBShareSettings from "@/views/knowledge/settings/KBShareSettings.vue";
-import WikiBrowser from "@/views/knowledge/wiki/WikiBrowser.vue";
 
 const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const kbStore = useKnowledgeStore();
 
-const kbId = computed(() => String(route.params.kbId || DEFAULT_LEGACY_KB_ID));
-const isLegacy = computed(() => kbId.value === DEFAULT_LEGACY_KB_ID);
-
+const kbId = computed(() => String(route.params.kbId || ""));
 const activeTab = ref<string>(String(route.query.tab || "documents"));
 const inspectSourceId = ref<string>("");
 const kbDetail = ref<KnowledgeBaseDetail | null>(null);
 
 const kbTitle = computed(() => {
-  if (isLegacy.value) return t("knowledge.defaultLegacyName");
   return kbDetail.value?.name || kbStore.bases.find((b) => b.id === kbId.value)?.name || kbId.value;
 });
 
@@ -47,7 +40,7 @@ function handleInspectSource(sourceId: string) {
 }
 
 async function loadKbDetail() {
-  if (isLegacy.value) {
+  if (!kbId.value) {
     kbDetail.value = null;
     return;
   }
@@ -78,7 +71,6 @@ onMounted(() => {
 
 <template>
   <div class="kb-detail-page">
-    <!-- 顶部面包屑与切换（对齐 WeKnora KnowledgeBase.vue） -->
     <header class="kb-header">
       <div class="kb-header-left">
         <t-button variant="text" size="small" @click="router.push('/platform/knowledge-bases')">
@@ -92,7 +84,6 @@ onMounted(() => {
           class="kb-switcher"
           @change="(v: string) => handleSwitchKb(v)"
         >
-          <t-option :value="DEFAULT_LEGACY_KB_ID" :label="t('knowledge.defaultLegacyName')" />
           <t-option v-for="b in kbStore.bases" :key="b.id" :value="b.id" :label="b.name" />
         </t-select>
       </div>
@@ -101,39 +92,27 @@ onMounted(() => {
         <t-button
           theme="primary"
           size="small"
-          @click="isLegacy ? router.push('/platform/chat/ask') : router.push(`/platform/knowledge-bases/${encodeURIComponent(kbId)}/creatChat`)"
+          @click="router.push(`/platform/knowledge-bases/${encodeURIComponent(kbId)}/creatChat`)"
         >
           <template #icon><t-icon name="chat" /></template>
-          {{ isLegacy ? "进入问答检索" : "基于此库发起对话" }}
+          基于此库发起对话
         </t-button>
       </div>
     </header>
 
     <div class="kb-title-strip">
       <h1>{{ kbTitle }}</h1>
-      <p v-if="isLegacy">{{ t("knowledge.defaultLegacyDesc") }}</p>
-      <p v-else-if="kbDetail?.description">{{ kbDetail.description }}</p>
+      <p v-if="kbDetail?.description">{{ kbDetail.description }}</p>
     </div>
 
-    <!-- 选项卡 -->
     <div class="kb-tabs-wrap">
-      <t-tabs v-if="isLegacy" :value="activeTab" @change="(v: string | number) => switchTab(String(v))">
-        <t-tab-panel value="documents" label="文档管理">
-          <div class="tab-body"><LegacyDocumentsPanel /></div>
-        </t-tab-panel>
-        <t-tab-panel value="chunks" label="分块看板">
-          <div class="tab-body"><LegacyChunksPanel /></div>
-        </t-tab-panel>
-      </t-tabs>
-
-      <t-tabs v-else :value="activeTab" @change="(v: string | number) => switchTab(String(v))">
+      <t-tabs :value="activeTab" @change="(v: string | number) => switchTab(String(v))">
         <t-tab-panel value="documents" :label="t('knowledge.tabs.documents')">
           <div class="tab-body">
             <DocumentListView
               :key="kbId"
               :kb-id="kbId"
               @inspect-source="handleInspectSource"
-              @wiki-updated="switchTab('wiki')"
             />
           </div>
         </t-tab-panel>
@@ -142,14 +121,8 @@ onMounted(() => {
             <ChunkRetrievalView :key="kbId" :kb-id="kbId" :initial-source-id="inspectSourceId" />
           </div>
         </t-tab-panel>
-        <t-tab-panel value="wiki" :label="t('knowledge.tabs.wiki')">
-          <div class="tab-body"><WikiBrowser :key="kbId" :kb-id="kbId" /></div>
-        </t-tab-panel>
         <t-tab-panel value="graph" :label="t('knowledge.tabs.graph')">
           <div class="tab-body"><GraphExplorerView :key="kbId" :kb-id="kbId" /></div>
-        </t-tab-panel>
-        <t-tab-panel value="connectors" :label="t('knowledge.tabs.connectors')">
-          <div class="tab-body"><DataSourceSettings :key="kbId" :kb-id="kbId" /></div>
         </t-tab-panel>
         <t-tab-panel value="settings" :label="t('knowledge.tabs.settings')">
           <div class="tab-body">

@@ -1,1 +1,1 @@
-Generic single-database configuration.
+Alembic 数据库迁移目录：仅管理多知识库 RAG + Graph 平台核心表结构。

@@ -1,31 +1,28 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import type { KnowledgeBaseItem } from "@/types/api";
 
 const props = withDefaults(
   defineProps<{
     modelValue: string;
-    mode: "react" | "ask";
+    mode: "rag" | "react";
     kbs: KnowledgeBaseItem[];
     selectedKbIds: string[];
     loading?: boolean;
     allowModeSwitch?: boolean;
   }>(),
-  { loading: false, allowModeSwitch: true },
+  { loading: false, allowModeSwitch: false },
 );
 
 const emit = defineEmits<{
   "update:modelValue": [val: string];
-  "update:mode": [val: "react" | "ask"];
+  "update:mode": [val: "rag" | "react"];
   "update:selectedKbIds": [val: string[]];
   submit: [];
   stop: [];
 }>();
 
 const { t } = useI18n();
-
-const charCount = computed(() => Array.from(props.modelValue.trim()).length);
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -40,19 +37,11 @@ function onKeydown(e: KeyboardEvent) {
 <template>
   <div class="wk-composer">
     <div class="wk-composer-controls">
-      <t-radio-group
-        v-if="allowModeSwitch"
-        :value="mode"
-        size="small"
-        variant="default-filled"
-        @change="(v: string | number) => emit('update:mode', v === 'ask' ? 'ask' : 'react')"
-      >
-        <t-radio-button value="react">{{ t("chat.modeReact") }}</t-radio-button>
-        <t-radio-button value="ask">{{ t("chat.modeAsk") }}</t-radio-button>
-      </t-radio-group>
+      <t-tag size="small" variant="light" theme="primary">
+        RAG + Graph 融合问答
+      </t-tag>
 
       <t-select
-        v-if="mode === 'react'"
         :value="selectedKbIds"
         multiple
         :min-collapsed-num="2"
@@ -63,10 +52,6 @@ function onKeydown(e: KeyboardEvent) {
       >
         <t-option v-for="kb in kbs" :key="kb.id" :value="kb.id" :label="kb.name" />
       </t-select>
-
-      <t-tag v-else size="small" variant="light" theme="success">
-        主文档库（Dense + BM25 + RRF + 澄清门控）
-      </t-tag>
     </div>
 
     <textarea
@@ -80,10 +65,7 @@ function onKeydown(e: KeyboardEvent) {
     ></textarea>
 
     <div class="wk-composer-footer">
-      <span class="char-hint">
-        <template v-if="mode === 'ask'">{{ charCount }} / 2000 字符</template>
-        <template v-else>Enter 发送 · Shift+Enter 换行</template>
-      </span>
+      <span class="char-hint">Enter 发送 · Shift+Enter 换行</span>
       <div class="composer-btns">
         <t-button v-if="loading" theme="danger" variant="outline" size="small" @click="emit('stop')">
           <template #icon><t-icon name="stop-circle" /></template>
@@ -122,12 +104,11 @@ function onKeydown(e: KeyboardEvent) {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 6px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
 }
 .kb-multi-select {
-  min-width: 220px;
-  max-width: 380px;
+  width: 240px;
 }
 .wk-composer-textarea {
   width: 100%;
@@ -138,18 +119,20 @@ function onKeydown(e: KeyboardEvent) {
   color: var(--td-text-color-primary);
   font-size: 14px;
   line-height: 1.55;
-  min-height: 48px;
-  max-height: 180px;
+  font-family: inherit;
 }
 .wk-composer-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
   margin-top: 6px;
 }
 .char-hint {
   font-size: 11.5px;
   color: var(--td-text-color-placeholder);
+}
+.composer-btns {
+  display: flex;
+  gap: 8px;
 }
 </style>

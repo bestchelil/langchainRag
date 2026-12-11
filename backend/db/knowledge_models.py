@@ -49,7 +49,7 @@ class KnowledgeBaseMember(TimestampMixin, Base):
 
 
 class KnowledgeSource(TimestampMixin, Base):
-    """Explicit membership; not a row in the legacy shared document collection."""
+    """Explicit membership; scoped source document within one knowledge base."""
 
     __tablename__ = "knowledge_source"
     __table_args__ = (
@@ -66,8 +66,14 @@ class KnowledgeSource(TimestampMixin, Base):
     source_type: Mapped[str] = mapped_column(String(32), default="upload", server_default="upload")
     connector_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
     external_id: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="ready", server_default="ready")
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
+    failed_stage: Mapped[str | None] = mapped_column(String(24), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    child_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    indexed_chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    parser_engine: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    raw_asset_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class KnowledgeChunk(TimestampMixin, Base):

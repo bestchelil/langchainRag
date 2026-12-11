@@ -6,7 +6,6 @@ import { useI18n } from "vue-i18n";
 import SettingsModalShell from "@/components/SettingsModalShell.vue";
 import { useUIStore } from "@/stores/ui";
 import GeneralSettings from "@/views/settings/GeneralSettings.vue";
-import IntegrationSettings from "@/views/settings/IntegrationSettings.vue";
 import SystemInfo from "@/views/settings/SystemInfo.vue";
 
 const route = useRoute();
@@ -19,7 +18,6 @@ const visible = computed(() => uiStore.showSettingsModal || route.path === "/pla
 
 const navItems = computed(() => [
   { key: "general", label: t("settings.general"), icon: "setting" },
-  { key: "integrations", label: t("settings.integrations"), icon: "api" },
   { key: "system", label: t("settings.system"), icon: "server" },
 ]);
 
@@ -75,7 +73,6 @@ function close() {
     </template>
 
     <GeneralSettings v-if="currentSection === 'general'" />
-    <IntegrationSettings v-else-if="currentSection === 'integrations'" />
     <SystemInfo v-else />
   </SettingsModalShell>
 </template>

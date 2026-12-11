@@ -1,50 +1,28 @@
-"""Experimental isolated vector contracts; NOT safe for production integration.
-
-No concrete vector-store or embedding client is constructed here. Index writes
-are not atomic with SQL and stale entries are not deleted. Model identity is
-caller-supplied and must uniquely identify the actual embedding space. Do not
-expose these functions via API or run against a real collection until lifecycle,
-authorization, and reconciliation are implemented.
-"""
+"""Isolated KB vector indexing and retrieval with KB/model/generation isolation."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
+from backend.app.core.ports import EmbeddingProvider, VectorStore
 from backend.app.services.reranker import rerank_hits
 from backend.app.services.tokenizer_zh import tokenize_zh
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
 
+EmbeddingBackend = EmbeddingProvider
+VectorBackend = VectorStore
+
 
 class KnowledgeVectorError(RuntimeError):
     """Indexing or retrieval could not be verified safely."""
-
-
-class EmbeddingBackend(Protocol):
-    def embed_documents(self, texts: Sequence[str]) -> Sequence[Sequence[float]]: ...
-
-    def embed_query(self, text: str) -> Sequence[float]: ...
-
-
-class VectorBackend(Protocol):
-    def upsert(self, *, records: Sequence[dict]) -> None: ...
-
-    def search(
-        self,
-        *,
-        vector: Sequence[float],
-        top_k: int,
-        filters: Mapping[str, str | int],
-    ) -> Sequence[dict]: ...
 
 
 @dataclass(frozen=True)
@@ -67,27 +45,149 @@ def _chunk_embedding_text(chunk: KnowledgeChunk, source: KnowledgeSource) -> str
     return f"{header}\n{chunk.content}"
 
 
-def index_knowledge_base(
+def _resolve_active_generation(
+    session: Session,
+    knowledge_base_id: str,
+    generation: int | None,
+) -> int:
+    if generation is not None:
+        if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
+            raise ValueError("generation must be a positive integer")
+        return generation
+    kb = session.get(KnowledgeBase, knowledge_base_id)
+    if kb is not None and kb.active_generation and kb.active_generation >= 1:
+        return int(kb.active_generation)
+    return 1
+
+
+def _embed_and_upsert_rows(
+    rows: Sequence[tuple[KnowledgeChunk, KnowledgeSource]],
+    *,
+    embeddings: EmbeddingProvider,
+    backend: VectorStore,
+    dimension: int,
+    embedding_model_id: str,
+    active_gen: int,
+    auto_create_collection: bool,
+    knowledge_base_id: str = "",
+    source_id_for_cleanup: str | None = None,
+) -> int:
+    """Embed rows, validate vectors before mutating Milvus, clean source if needed, and upsert."""
+    if not rows:
+        return 0
+
+    emb_texts = [_chunk_embedding_text(chunk, source) for chunk, source in rows]
+    vectors = embeddings.embed_documents(emb_texts)
+    if len(vectors) != len(rows):
+        raise KnowledgeVectorError("embedding count does not match chunks")
+
+    validated_vectors: list[list[float]] = []
+    for vector in vectors:
+        _validate_vector(vector, dimension)
+        validated_vectors.append([float(v) for v in vector])
+
+    if auto_create_collection:
+        ensure = getattr(backend, "ensure_collection", None)
+        if callable(ensure):
+            ensure()
+
+    if source_id_for_cleanup is not None:
+        delete_fn = getattr(backend, "delete_source_vectors", None)
+        if callable(delete_fn):
+            delete_fn(knowledge_base_id=knowledge_base_id, source_id=source_id_for_cleanup)
+
+    records = [
+        {
+            # Include both model and generation in primary key so concurrent
+            # generations or embedding models never overwrite each other.
+            "id": _vector_record_id(
+                knowledge_base_id=source.knowledge_base_id,
+                embedding_model_id=embedding_model_id,
+                chunk_id=chunk.id,
+                generation=active_gen,
+            ),
+            "knowledge_base_id": source.knowledge_base_id,
+            "embedding_model_id": embedding_model_id,
+            "generation": active_gen,
+            "source_id": source.id,
+            "chunk_id": chunk.id,
+            "content": chunk.content,
+            "content_tokens": tokenize_zh(emb_text),
+            "vector": vector,
+        }
+        for (chunk, source), emb_text, vector in zip(
+            rows, emb_texts, validated_vectors, strict=True
+        )
+    ]
+    backend.upsert(records=records)
+    return len(records)
+
+
+def index_source_chunks(
     session: Session,
     *,
     knowledge_base_id: str,
-    embeddings: EmbeddingBackend,
-    backend: VectorBackend,
+    source_id: str,
+    embeddings: EmbeddingProvider,
+    backend: VectorStore,
     dimension: int,
     embedding_model_id: str,
     generation: int | None = None,
     auto_create_collection: bool = False,
 ) -> int:
-    """Embed and upsert leaf/child chunks belonging to ready sources in one KB."""
+    """Incrementally embed and upsert leaf/child chunks belonging to one source."""
     _validate_model_id(embedding_model_id)
     _validate_dimension(dimension)
     if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():
         raise ValueError("knowledge base is required")
-    kb = session.get(KnowledgeBase, knowledge_base_id)
-    active_gen = generation if generation is not None else (
-        int(kb.active_generation) if kb is not None and kb.active_generation else 1
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise ValueError("source_id is required")
+
+    active_gen = _resolve_active_generation(session, knowledge_base_id, generation)
+    rows = list(
+        session.execute(
+            select(KnowledgeChunk, KnowledgeSource)
+            .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+            .where(
+                KnowledgeSource.id == source_id,
+                KnowledgeSource.knowledge_base_id == knowledge_base_id,
+                KnowledgeSource.status.in_(("chunked", "indexing", "ready")),
+                or_(KnowledgeChunk.chunk_role.is_(None), KnowledgeChunk.chunk_role != "parent"),
+            )
+            .order_by(KnowledgeChunk.sequence)
+        ).all()
+    )
+    return _embed_and_upsert_rows(
+        [(chunk, source) for chunk, source in rows],
+        embeddings=embeddings,
+        backend=backend,
+        dimension=dimension,
+        embedding_model_id=embedding_model_id,
+        active_gen=active_gen,
+        auto_create_collection=auto_create_collection,
+        knowledge_base_id=knowledge_base_id,
+        source_id_for_cleanup=source_id,
     )
 
+
+def index_knowledge_base(
+    session: Session,
+    *,
+    knowledge_base_id: str,
+    embeddings: EmbeddingProvider,
+    backend: VectorStore,
+    dimension: int,
+    embedding_model_id: str,
+    generation: int | None = None,
+    auto_create_collection: bool = False,
+) -> int:
+    """Embed and upsert leaf/child chunks belonging to all ready sources in one KB."""
+    _validate_model_id(embedding_model_id)
+    _validate_dimension(dimension)
+    if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():
+        raise ValueError("knowledge base is required")
+
+    active_gen = _resolve_active_generation(session, knowledge_base_id, generation)
     rows = list(
         session.execute(
             select(KnowledgeChunk, KnowledgeSource)
@@ -100,41 +200,16 @@ def index_knowledge_base(
             .order_by(KnowledgeSource.id, KnowledgeChunk.sequence)
         ).all()
     )
-    if not rows:
-        return 0
-
-    emb_texts = [_chunk_embedding_text(chunk, source) for chunk, source in rows]
-    vectors = embeddings.embed_documents(emb_texts)
-    if len(vectors) != len(rows):
-        raise KnowledgeVectorError("embedding count does not match chunks")
-    if auto_create_collection:
-        ensure = getattr(backend, "ensure_collection", None)
-        if callable(ensure):
-            ensure()
-    records = []
-    for (chunk, source), emb_text, vector in zip(rows, emb_texts, vectors, strict=True):
-        _validate_vector(vector, dimension)
-        records.append(
-            {
-                # Include the embedding space in the primary key; otherwise a
-                # second model silently overwrites the first model's vector.
-                "id": _vector_record_id(
-                    knowledge_base_id=source.knowledge_base_id,
-                    embedding_model_id=embedding_model_id,
-                    chunk_id=chunk.id,
-                ),
-                "knowledge_base_id": source.knowledge_base_id,
-                "embedding_model_id": embedding_model_id,
-                "generation": active_gen,
-                "source_id": source.id,
-                "chunk_id": chunk.id,
-                "content": chunk.content,
-                "content_tokens": tokenize_zh(emb_text),
-                "vector": list(vector),
-            }
-        )
-    backend.upsert(records=records)
-    return len(records)
+    return _embed_and_upsert_rows(
+        [(chunk, source) for chunk, source in rows],
+        embeddings=embeddings,
+        backend=backend,
+        dimension=dimension,
+        embedding_model_id=embedding_model_id,
+        active_gen=active_gen,
+        auto_create_collection=auto_create_collection,
+        knowledge_base_id=knowledge_base_id,
+    )
 
 
 def _rrf_merge(
@@ -168,8 +243,8 @@ def search_knowledge_base(
     *,
     knowledge_base_id: str,
     query: str,
-    embeddings: EmbeddingBackend,
-    backend: VectorBackend,
+    embeddings: EmbeddingProvider,
+    backend: VectorStore,
     dimension: int,
     embedding_model_id: str,
     top_k: int = 5,
@@ -195,7 +270,7 @@ def search_knowledge_base(
         filters["generation"] = generation
     else:
         kb = session.get(KnowledgeBase, knowledge_base_id)
-        if kb is not None and kb.active_generation and kb.active_generation > 1:
+        if kb is not None and kb.active_generation and kb.active_generation >= 1:
             filters["generation"] = int(kb.active_generation)
 
     sparse_fn = getattr(backend, "sparse_search", None)
@@ -315,9 +390,17 @@ def search_knowledge_base(
     return hits
 
 
-def _vector_record_id(*, knowledge_base_id: str, embedding_model_id: str, chunk_id: str) -> str:
+def _vector_record_id(
+    *,
+    knowledge_base_id: str,
+    embedding_model_id: str,
+    chunk_id: str,
+    generation: int = 1,
+) -> str:
     payload = json.dumps(
-        [knowledge_base_id, embedding_model_id, chunk_id], ensure_ascii=False, separators=(",", ":")
+        [knowledge_base_id, embedding_model_id, generation, chunk_id],
+        ensure_ascii=False,
+        separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
