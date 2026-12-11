@@ -140,7 +140,7 @@ def extract_text(stored_path: Path, ext: str) -> str:
 
         doc = pymupdf.open(str(stored_path))
         try:
-            return "\n".join(page.get_text() for page in doc)
+            return "\n".join(str(page.get_text()) for page in doc)
         finally:
             doc.close()
     if ext == "docx":
@@ -227,8 +227,16 @@ def extract_blocks(stored_path: Path, ext: str) -> list[Block]:
         for page_no, page in enumerate(doc):
             page_num = page_no + 1
             raw = page.get_text("dict", flags=flags)
+            if not isinstance(raw, dict):
+                continue
             for blk in raw.get("blocks", []):
-                bbox = tuple(float(v) for v in blk.get("bbox", (0, 0, 0, 0)))
+                raw_bbox = blk.get("bbox", (0, 0, 0, 0))
+                bbox: tuple[float, float, float, float] = (
+                    float(raw_bbox[0]),
+                    float(raw_bbox[1]),
+                    float(raw_bbox[2]),
+                    float(raw_bbox[3]),
+                )
                 if blk.get("type") == 1:  # image 块
                     blocks.append(
                         Block(page=page_num, bbox=bbox, block_type="image", text="")

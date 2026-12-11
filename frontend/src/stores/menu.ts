@@ -16,7 +16,7 @@ export const useMenuStore = defineStore("menu", () => {
   // creatChat -> chat/:chatid 交接缓冲区（参照 WeKnora useMenuStore）
   const isFirstSession = ref(false);
   const firstQuery = ref("");
-  const firstMode = ref<"react" | "ask">("react");
+  const firstMode = ref<"rag" | "react">("rag");
   const firstKbIds = ref<string[]>([]);
   const prefillQuery = ref("");
 
@@ -48,7 +48,7 @@ export const useMenuStore = defineStore("menu", () => {
 
   function startFirstSession(payload: {
     query: string;
-    mode: "react" | "ask";
+    mode: "rag" | "react";
     kbIds: string[];
   }) {
     isFirstSession.value = true;

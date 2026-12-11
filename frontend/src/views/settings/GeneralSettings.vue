@@ -70,8 +70,7 @@ function onLocaleChange(val: string | number) {
       <t-form layout="vertical">
         <t-form-item label="新建对话默认模式">
           <t-radio-group v-model="settingsStore.chatMode" variant="default-filled">
-            <t-radio-button value="react">ReAct Agent 推理</t-radio-button>
-            <t-radio-button value="ask">快速检索问答 (RAG)</t-radio-button>
+            <t-radio-button value="rag">RAG + Graph 融合问答</t-radio-button>
           </t-radio-group>
         </t-form-item>
         <t-form-item label="快速问答召回数量 (top_k)">

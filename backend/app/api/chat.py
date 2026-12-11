@@ -1,24 +1,28 @@
-"""Multi-turn ReAct Agent Chat API with SSE streaming."""
+"""Multi-turn KB RAG Chat API with SSE streaming (Phase 0 minimal RAG adapter)."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from backend.app.agent import stream_react_agent
-from backend.app.agent.tools import build_kb_tools
 from backend.app.config import Settings, get_settings
 from backend.app.security import get_current_user
 from backend.app.services.model_factory import create_model
 from backend.db.chat_models import ChatMessage, ChatSession
-from backend.db.knowledge_models import KnowledgeBase, KnowledgeBaseMember
+from backend.db.knowledge_models import (
+    KnowledgeBase,
+    KnowledgeBaseMember,
+    KnowledgeChunk,
+    KnowledgeSource,
+)
 from backend.db.models import Role, User
 from backend.db.session import get_db
 
@@ -28,7 +32,7 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 class CreateSessionRequest(BaseModel):
     title: str = Field(default="新对话", min_length=1, max_length=200)
     knowledge_base_ids: list[str] = Field(default_factory=list)
-    agent_mode: str = Field(default="react", pattern="^(react|rag)$")
+    agent_mode: str = Field(default="rag", pattern="^(rag|react)$")
 
 
 class SendMessageRequest(BaseModel):
@@ -38,7 +42,7 @@ class SendMessageRequest(BaseModel):
 class UpdateSessionRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     knowledge_base_ids: list[str] | None = None
-    agent_mode: str | None = Field(default=None, pattern="^(react|rag)$")
+    agent_mode: str | None = Field(default=None, pattern="^(rag|react)$")
 
 
 def _authorize_kbs(session: Session, user: User, kb_ids: list[str]) -> list[str]:
@@ -61,7 +65,7 @@ def _authorize_kbs(session: Session, user: User, kb_ids: list[str]) -> list[str]
     return unique_ids
 
 
-def get_agent_model_fn(
+def get_chat_model_fn(
     settings: Settings = Depends(get_settings),
 ) -> Callable[[list[dict[str, str]]], str]:
     """Build default LangChain model invocation callable; overridable in tests."""
@@ -78,13 +82,47 @@ def get_agent_model_fn(
             else:
                 lc_msgs.append(HumanMessage(content=m["content"]))
         resp = model.invoke(lc_msgs)
-        reasoning = getattr(resp, "additional_kwargs", {}).get("reasoning_content")
-        text = str(resp.content)
-        if reasoning:
-            return f"<think>{reasoning}</think>\n{text}"
-        return text
+        return str(resp.content)
 
     return _invoke
+
+
+def _retrieve_baseline_context(
+    session: Session,
+    *,
+    knowledge_base_ids: list[str],
+    query: str,
+    limit: int = 5,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Minimal scoped chunk lookup for Phase 0; replaced by HybridGraphRetriever in Phase 3-4."""
+    term = query.strip()
+    if not term or not knowledge_base_ids:
+        return "", []
+    rows = session.execute(
+        select(KnowledgeChunk, KnowledgeSource)
+        .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+        .where(
+            KnowledgeSource.knowledge_base_id.in_(knowledge_base_ids),
+            KnowledgeSource.status == "ready",
+            or_(KnowledgeChunk.chunk_role.is_(None), KnowledgeChunk.chunk_role != "parent"),
+            KnowledgeChunk.content.contains(term, autoescape=True),
+        )
+        .order_by(KnowledgeSource.id, KnowledgeChunk.sequence)
+        .limit(limit)
+    ).all()
+    parts: list[str] = []
+    citations: list[dict[str, Any]] = []
+    for chunk, source in rows:
+        parts.append(f"[{source.filename} · #{chunk.sequence}]\n{chunk.content}")
+        citations.append(
+            {
+                "chunk_id": chunk.id,
+                "source_id": source.id,
+                "filename": source.filename,
+                "page": chunk.page,
+            }
+        )
+    return "\n\n".join(parts), citations
 
 
 @router.post("/sessions", status_code=201)
@@ -217,8 +255,7 @@ def send_message_sse(
     payload: SendMessageRequest,
     session: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
-    model_fn: Callable[[list[dict[str, str]]], str] = Depends(get_agent_model_fn),
+    model_fn: Callable[[list[dict[str, str]]], str] = Depends(get_chat_model_fn),
 ):
     chat_sess = session.get(ChatSession, session_id)
     if chat_sess is None or chat_sess.user_id != current_user.id:
@@ -241,32 +278,49 @@ def send_message_sse(
     session.add(user_msg)
     session.commit()
 
-    tools = build_kb_tools(
+    context_text, citations = _retrieve_baseline_context(
         session,
         knowledge_base_ids=list(chat_sess.knowledge_base_ids or []),
-        settings=settings,
+        query=user_msg.content,
     )
 
+    system_prompt = (
+        "你是一个技术文档知识库问答助手。请仅依据提供的文档片段回答用户问题，"
+        "若片段中未找到答案请如实说明。\n\n"
+        f"【检索片段】\n{context_text or '（未命中相关片段）'}"
+    )
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": system_prompt},
+        *history,
+        {"role": "user", "content": user_msg.content},
+    ]
+
     def event_stream() -> Iterator[str]:
-        for ev in stream_react_agent(
-            user_msg.content,
-            tools=tools,
-            model_fn=model_fn,
-            history=history,
-            max_steps=settings.agent_max_steps,
-        ):
-            if ev.event == "done":
-                assistant_msg = ChatMessage(
-                    session_id=session_id,
-                    role="assistant",
-                    content=ev.data["answer"],
-                    thinking_trace=ev.data["thinking_trace"] or None,
-                    tool_calls=ev.data["tool_calls"],
-                    citations=ev.data["citations"],
-                )
-                session.add(assistant_msg)
-                session.commit()
-            data_str = json.dumps(ev.data, ensure_ascii=False)
-            yield f"event: {ev.event}\ndata: {data_str}\n\n"
+        for cit in citations:
+            yield f"event: citation\ndata: {json.dumps(cit, ensure_ascii=False)}\n\n"
+
+        answer = model_fn(messages)
+        for idx in range(0, len(answer), 32):
+            chunk = answer[idx : idx + 32]
+            yield f"event: token\ndata: {json.dumps({'delta': chunk}, ensure_ascii=False)}\n\n"
+
+        assistant_msg = ChatMessage(
+            session_id=session_id,
+            role="assistant",
+            content=answer,
+            thinking_trace=None,
+            tool_calls=[],
+            citations=citations,
+        )
+        session.add(assistant_msg)
+        session.commit()
+
+        done_payload = {
+            "answer": answer,
+            "thinking_trace": "",
+            "tool_calls": [],
+            "citations": citations,
+        }
+        yield f"event: done\ndata: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")

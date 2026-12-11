@@ -39,24 +39,17 @@ const topMenuItems = computed(() => [
     sticky: false,
   },
   {
-    key: "ask",
-    title: t("chat.modeAsk"),
-    path: "/platform/chat/ask",
-    icon: "search",
-    sticky: false,
-  },
-  {
-    key: "integrations",
-    title: t("menu.integrations"),
-    path: "__settings_integrations__",
-    icon: "api",
+    key: "settings",
+    title: t("settings.title"),
+    path: "__settings_general__",
+    icon: "setting",
     sticky: false,
   },
 ]);
 
 function isMenuActive(path: string) {
-  if (path === "__settings_integrations__") {
-    return uiStore.showSettingsModal && uiStore.settingsInitialSection === "integrations";
+  if (path === "__settings_general__") {
+    return uiStore.showSettingsModal;
   }
   if (path === "/platform/creatChat") {
     return currentPath.value === "/platform/creatChat" || currentPath.value.endsWith("/creatChat");
@@ -68,8 +61,8 @@ function isMenuActive(path: string) {
 }
 
 function handleMenuClick(path: string) {
-  if (path === "__settings_integrations__") {
-    uiStore.openSettings("integrations");
+  if (path === "__settings_general__") {
+    uiStore.openSettings("general");
     return;
   }
   void router.push(path);

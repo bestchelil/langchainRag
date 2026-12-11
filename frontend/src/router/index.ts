@@ -2,7 +2,6 @@ import { defineComponent, watch } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 
 import { useAuthStore } from "@/stores/auth";
-import { DEFAULT_LEGACY_KB_ID } from "@/stores/knowledge";
 
 const SettingsRouteOutlet = defineComponent({ name: "SettingsRouteOutlet", render: () => null });
 
@@ -64,16 +63,9 @@ const router = createRouter({
         },
       ],
     },
-    // 旧路由平滑重定向到 WeKnora 对齐路由体系
-    {
-      path: "/documents",
-      redirect: `/platform/knowledge-bases/${DEFAULT_LEGACY_KB_ID}?tab=documents`,
-    },
-    {
-      path: "/chunks",
-      redirect: `/platform/knowledge-bases/${DEFAULT_LEGACY_KB_ID}?tab=chunks`,
-    },
-    { path: "/ask", redirect: "/platform/chat/ask" },
+    { path: "/documents", redirect: "/platform/knowledge-bases" },
+    { path: "/chunks", redirect: "/platform/knowledge-bases" },
+    { path: "/ask", redirect: "/platform/creatChat" },
     { path: "/chat", redirect: "/platform/creatChat" },
     { path: "/knowledge", redirect: "/platform/knowledge-bases" },
     { path: "/:pathMatch(.*)*", redirect: "/platform/knowledge-bases" },

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import shutil
 from pathlib import Path
@@ -17,8 +16,7 @@ from backend.app.services.graph_rag import delete_source_graph, extract_source_g
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend, IsolatedMilvusError
 from backend.app.services.knowledge_embedding import OpenAICompatibleEmbeddings
 from backend.app.services.knowledge_vector import index_knowledge_base
-from backend.app.services.model_factory import create_model, invoke_text
-from backend.app.services.wiki_ingest import ingest_kb_wiki_two_pass, retract_source_from_wiki
+from backend.app.services.model_factory import create_model
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
 from backend.db.session import get_session_factory
 
@@ -148,7 +146,6 @@ def delete_kb_source(
         if resolved_root in source_dir.parents and source_dir.is_dir():
             shutil.rmtree(source_dir, ignore_errors=True)
 
-    retract_source_from_wiki(session, knowledge_base_id=knowledge_base_id, source_id=source_id)
     delete_source_graph(session, knowledge_base_id=knowledge_base_id, source_id=source_id)
     session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source_id))
     session.delete(source)
@@ -163,13 +160,6 @@ def _graph_enabled_for_kb(kb: KnowledgeBase | None, settings: Settings) -> bool:
     return bool(getattr(settings, "kb_default_graph_enabled", False))
 
 
-def _wiki_enabled_for_kb(kb: KnowledgeBase | None, settings: Settings) -> bool:
-    cfg = (kb.retrieval_config or {}) if kb is not None else {}
-    if "wiki_enabled" in cfg:
-        return bool(cfg["wiki_enabled"])
-    return bool(getattr(settings, "kb_default_wiki_enabled", False))
-
-
 def process_kb_source_post_ingest(
     session: Session,
     *,
@@ -177,7 +167,7 @@ def process_kb_source_post_ingest(
     source_id: str,
     settings: Settings,
 ) -> dict[str, Any]:
-    """Run synchronous post-ingest stages for a KB source (vector index, Graph/Wiki hooks)."""
+    """Run synchronous post-ingest stages for a KB source (vector index & Graph hooks)."""
     source = session.scalar(
         select(KnowledgeSource).where(
             KnowledgeSource.id == source_id,
@@ -194,7 +184,6 @@ def process_kb_source_post_ingest(
         auto_create_collection=True,
     )
     graph_stats: dict[str, int] | None = None
-    wiki_stats: dict[str, int] | None = None
     kb = session.get(KnowledgeBase, knowledge_base_id)
     has_llm = bool(getattr(settings, "deepseek_api_key", "").strip())
     if _graph_enabled_for_kb(kb, settings) and has_llm:
@@ -208,26 +197,6 @@ def process_kb_source_post_ingest(
             invoke_fn=lambda p: str(getattr(model.invoke([p]), "content", "")),
             entity_types=etypes,
         )
-    if _wiki_enabled_for_kb(kb, settings) and has_llm:
-        wiki_model = create_model(temperature=0.1, max_tokens=4000, settings=settings)
-
-        async def _wiki_invoke(prompt: str) -> str:
-            text, _ = await invoke_text(wiki_model, prompt)
-            return text
-
-        summary = asyncio.run(
-            ingest_kb_wiki_two_pass(
-                session,
-                knowledge_base_id=knowledge_base_id,
-                invoke_fn=_wiki_invoke,
-                source_ids=[source_id],
-            )
-        )
-        wiki_stats = {
-            "summary_pages": summary.summary_pages,
-            "created_pages": summary.created_pages,
-            "updated_pages": summary.updated_pages,
-        }
     source.status = "ready"
     source.error_message = None
     session.flush()
@@ -235,7 +204,6 @@ def process_kb_source_post_ingest(
         "source_id": source_id,
         "indexed_count": indexed or 0,
         "graph": graph_stats,
-        "wiki": wiki_stats,
         "status": source.status,
     }
 

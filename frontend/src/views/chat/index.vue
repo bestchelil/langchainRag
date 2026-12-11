@@ -3,7 +3,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute } from "vue-router";
 import { MessagePlugin } from "tdesign-vue-next";
 
-import { askQuestion } from "@/api/ask";
 import { listChatMessages, updateChatSession } from "@/api/chat";
 import { streamChatMessage } from "@/api/chat/streame";
 import ChatHeader from "@/components/ChatHeader.vue";
@@ -12,8 +11,7 @@ import EmptyState from "@/components/EmptyState.vue";
 import InputField from "@/components/Input-field.vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useMenuStore } from "@/stores/menu";
-import { useSettingsStore } from "@/stores/settings";
-import type { AskResponse, ChatCitation, ChatMessageItem } from "@/types/api";
+import type { ChatCitation, ChatMessageItem } from "@/types/api";
 import { ApiError } from "@/utils/request";
 import BotMsg from "@/views/chat/components/botmsg.vue";
 import UserMsg from "@/views/chat/components/usermsg.vue";
@@ -21,11 +19,11 @@ import UserMsg from "@/views/chat/components/usermsg.vue";
 const route = useRoute();
 const kbStore = useKnowledgeStore();
 const menuStore = useMenuStore();
-const settingsStore = useSettingsStore();
 
 const chatId = computed(() => String(route.params.chatid || ""));
-const isAskMode = computed(() => chatId.value === "ask");
-const mode = computed<"react" | "ask">(() => (isAskMode.value ? "ask" : "react"));
+const mode = computed<"rag" | "react">(() =>
+  currentSession.value?.agent_mode === "react" ? "react" : "rag",
+);
 
 const messages = ref<ChatMessageItem[]>([]);
 const input = ref("");
@@ -34,12 +32,9 @@ const streaming = ref(false);
 const errorText = ref("");
 const scrollBox = ref<HTMLElement | null>(null);
 let streamController: AbortController | null = null;
-let lastAskQuestion = "";
 
-// 引用抽屉状态
 const drawerOpen = ref(false);
 const activeCitations = ref<ChatCitation[]>([]);
-const activeAskResult = ref<AskResponse | null>(null);
 
 const currentSession = computed(() =>
   menuStore.sessions.find((s) => s.id === chatId.value) ?? null,
@@ -53,12 +48,7 @@ const linkedKbNames = computed(() =>
     .filter(Boolean),
 );
 
-const latestRefCount = computed(() => {
-  if (activeAskResult.value) {
-    return (activeAskResult.value.sources?.length ?? 0) + (activeAskResult.value.context_blocks?.length ?? 0);
-  }
-  return activeCitations.value.length;
-});
+const latestRefCount = computed(() => activeCitations.value.length);
 
 function scrollToBottom() {
   void nextTick(() => {
@@ -69,56 +59,11 @@ function scrollToBottom() {
 }
 
 function openReferencesFor(msg: ChatMessageItem) {
-  if (msg.askResult) {
-    activeAskResult.value = msg.askResult;
-    activeCitations.value = [];
-  } else {
-    activeAskResult.value = null;
-    activeCitations.value = msg.citations ?? [];
-  }
+  activeCitations.value = msg.citations ?? [];
   drawerOpen.value = true;
 }
 
-async function runAskTurn(question: string, isRetry = false) {
-  if (streaming.value) return;
-  if (Array.from(question).length > 2000) {
-    errorText.value = "问题不能超过 2000 个字符";
-    return;
-  }
-  lastAskQuestion = question;
-  if (!isRetry) {
-    messages.value.push({ role: "user", content: question });
-  }
-  streaming.value = true;
-  errorText.value = "";
-  scrollToBottom();
-  try {
-    const res = await askQuestion({ question, top_k: settingsStore.askTopK });
-    const rawAnswer =
-      typeof res.answer === "string" && res.answer.trim()
-        ? res.answer
-        : "（响应中缺少 answer 字段或为空）";
-    const answer =
-      res.status === "clarification" && res.clarifications?.length
-        ? rawAnswer.split("\n")[0]
-        : rawAnswer;
-    const botMsg: ChatMessageItem = {
-      role: "assistant",
-      content: answer,
-      askResult: res,
-    };
-    messages.value.push(botMsg);
-    activeAskResult.value = res;
-    activeCitations.value = [];
-    scrollToBottom();
-  } catch (err) {
-    errorText.value = err instanceof ApiError ? err.message : "问答失败，请稍后重试";
-  } finally {
-    streaming.value = false;
-  }
-}
-
-async function runReactTurn(text: string) {
+async function runChatTurn(text: string) {
   if (streaming.value) return;
   messages.value.push({ role: "user", content: text });
   const assistantMsg: ChatMessageItem = {
@@ -170,7 +115,6 @@ async function runReactTurn(text: string) {
           messages.value[idx].tool_calls = done.tool_calls;
           messages.value[idx].citations = done.citations;
           activeCitations.value = done.citations;
-          activeAskResult.value = null;
           scrollToBottom();
         },
       },
@@ -192,11 +136,7 @@ async function handleSend() {
   const text = input.value.trim();
   if (!text || streaming.value) return;
   input.value = "";
-  if (isAskMode.value) {
-    await runAskTurn(text);
-  } else {
-    await runReactTurn(text);
-  }
+  await runChatTurn(text);
 }
 
 function stopStream() {
@@ -205,7 +145,7 @@ function stopStream() {
 
 async function handleKbUpdate(ids: string[]) {
   selectedKbIds.value = ids;
-  if (!isAskMode.value && chatId.value) {
+  if (chatId.value) {
     try {
       await updateChatSession(chatId.value, { knowledge_base_ids: ids });
     } catch {
@@ -214,37 +154,20 @@ async function handleKbUpdate(ids: string[]) {
   }
 }
 
-function clearAsk() {
-  messages.value = [];
-  errorText.value = "";
-  activeAskResult.value = null;
-  drawerOpen.value = false;
-}
-
 async function hydrateSession() {
   streamController?.abort();
   errorText.value = "";
   activeCitations.value = [];
-  activeAskResult.value = null;
   drawerOpen.value = false;
 
   const first = menuStore.consumeFirstSession();
-
-  if (isAskMode.value) {
-    messages.value = [];
-    selectedKbIds.value = [];
-    if (first?.query) {
-      await runAskTurn(first.query);
-    }
-    return;
-  }
 
   selectedKbIds.value =
     currentSession.value?.knowledge_base_ids ?? first?.kbIds ?? [];
 
   if (first?.query) {
     messages.value = [];
-    await runReactTurn(first.query);
+    await runChatTurn(first.query);
     return;
   }
 
@@ -279,13 +202,12 @@ onBeforeUnmount(() => {
   <div class="chat-shell">
     <div class="chat-main">
       <ChatHeader
-        :title="isAskMode ? '快速检索问答 (/api/ask)' : (currentSession?.title || 'ReAct 智能对话')"
+        :title="currentSession?.title || '知识库智能对话'"
         :mode="mode"
         :kb-names="linkedKbNames"
         :references-count="latestRefCount"
         :drawer-open="drawerOpen"
         @toggle-references="drawerOpen = !drawerOpen"
-        @clear-ask="clearAsk"
       />
 
       <div ref="scrollBox" class="chat-scroll-box">
@@ -294,8 +216,8 @@ onBeforeUnmount(() => {
             <EmptyState
               v-if="messages.length === 0 && !streaming && !errorText"
               icon="chat"
-              :title="isAskMode ? '双路召回检索问答' : '开始 ReAct 推理对话'"
-              :description="isAskMode ? '向量 + BM25 融合召回 → 父块展开 → LLM 生成带出处回答（支持澄清门控）' : '支持多步思考链 (Thinking)、知识库与图谱工具调用，以及流式引用标注'"
+              title="开始知识库问答"
+              description="支持多知识库 RAG + Graph 融合检索与流式引用溯源"
             />
 
             <div v-for="(msg, i) in messages" :key="msg.id || i" class="msg-item">
@@ -305,15 +227,10 @@ onBeforeUnmount(() => {
                 :message="msg"
                 :streaming="streaming && i === messages.length - 1"
                 @open-references="openReferencesFor(msg)"
-                @choose-clarification="(opt) => runAskTurn(opt)"
               />
             </div>
 
-            <t-alert v-if="errorText" theme="error" :message="errorText" class="mt-12">
-              <template v-if="isAskMode && lastAskQuestion" #operation>
-                <t-button size="small" variant="text" @click="runAskTurn(lastAskQuestion, true)">重试</t-button>
-              </template>
-            </t-alert>
+            <t-alert v-if="errorText" theme="error" :message="errorText" class="mt-12" />
           </t-loading>
         </div>
       </div>
@@ -338,7 +255,7 @@ onBeforeUnmount(() => {
     <ChatReferencesDrawer
       :visible="drawerOpen"
       :citations="activeCitations"
-      :ask-result="activeAskResult"
+      :ask-result="null"
       @close="drawerOpen = false"
     />
   </div>

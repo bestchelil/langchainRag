@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { fetchDependenciesHealth } from "@/api/integration";
+import { fetchDependenciesHealth } from "@/api/system";
 import type { DependenciesHealth } from "@/types/api";
 
 const health = ref<DependenciesHealth | null>(null);

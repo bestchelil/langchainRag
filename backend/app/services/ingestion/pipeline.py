@@ -3,25 +3,33 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.services.chunker import chunk_parent_child_spans, format_context_header
-from backend.app.services.ingestion.unified_parser import parse_document_bytes
-from backend.app.services.weknora_reader import ParsedDocument, ParsedImage, SourceSpan
 from backend.db.knowledge_models import KnowledgeChunk, KnowledgeSource
+from backend.docparser import (
+    EngineType,
+    ParsedDocument,
+    ParsedImage,
+    ParserConfig,
+    SourceSpan,
+    parse_document,
+)
+from backend.docparser.validator import validate_and_sniff
 
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+_VALID_ENGINES = frozenset({"auto", "local", "builtin", "opendataloader"})
 
 
+# 基线管道的结构体
 @dataclass(frozen=True)
 class IngestPipelineResult:
     source_id: str
@@ -31,6 +39,33 @@ class IngestPipelineResult:
     status: str
 
 
+# 实现适配器
+def build_parser_config(settings: Any, *, engine: str | None = None) -> ParserConfig:
+    """将全局 Settings 与请求级 engine 映射为 docparser 独立配置对象。"""
+    raw_engine = engine
+    if not raw_engine:
+        raw_engine = getattr(settings, "docreader_engine", "auto")
+    if not raw_engine:
+        raw_engine = "auto"
+    raw_engine = raw_engine.strip().lower()
+
+    if raw_engine not in _VALID_ENGINES:
+        raise ValueError(f"不支持的 docparser engine: {raw_engine}")
+    chosen_engine = cast(EngineType, raw_engine)
+
+    return ParserConfig(
+        engine=chosen_engine,
+        max_file_bytes=int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024)),
+        layout_grouping_enabled=bool(getattr(settings, "layout_grouping_enabled", False)),
+        docreader_address=str(getattr(settings, "docreader_address", "") or "").strip(),
+        docreader_proto_dir=str(getattr(settings, "docreader_proto_dir", "") or "").strip(),
+        docreader_tls=bool(getattr(settings, "docreader_tls", False)),
+        docreader_auth_token=str(getattr(settings, "docreader_auth_token", "") or "").strip(),
+        docreader_timeout=float(getattr(settings, "docreader_timeout", 1800.0)),
+    )
+
+
+# 检查文件的名称合法性
 def _safe_asset_name(index: int, image: ParsedImage) -> str:
     raw = Path(image.filename or f"img_{index}.png").name
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", raw)
@@ -44,7 +79,9 @@ def rewrite_images_and_remap_spans(
     spans: tuple[SourceSpan, ...],
     url_map: dict[str, str],
 ) -> tuple[str, list[SourceSpan]]:
-    """Rewrite markdown image refs to KB asset URLs and shift SourceSpan offsets."""
+    """Rewrite markdown image refs to KB asset URLs and shift SourceSpan offsets.
+    重写markdown中图片，装化成
+    """
     if not url_map or not markdown:
         return markdown, list(spans)
 
@@ -206,11 +243,13 @@ def populate_source_chunks_from_parsed(
         p_header = format_context_header(filename, p.heading_path)
         p_locators: list[dict[str, object]] = []
         if p_page is not None or p.heading_path or p_header:
-            p_locators.append({
-                **({"page": p_page} if p_page is not None else {}),
-                **({"heading": p.heading_path} if p.heading_path else {}),
-                **({"context_header": p_header} if p_header else {}),
-            })
+            p_locators.append(
+                {
+                    **({"page": p_page} if p_page is not None else {}),
+                    **({"heading": p.heading_path} if p.heading_path else {}),
+                    **({"context_header": p_header} if p_header else {}),
+                }
+            )
         p_row = KnowledgeChunk(
             source_id=src.id,
             sequence=seq,
@@ -234,11 +273,13 @@ def populate_source_chunks_from_parsed(
             c_header = format_context_header(filename, c_heading)
             c_locators: list[dict[str, object]] = []
             if c_page is not None or c_heading or c_header:
-                c_locators.append({
-                    **({"page": c_page} if c_page is not None else {}),
-                    **({"heading": c_heading} if c_heading else {}),
-                    **({"context_header": c_header} if c_header else {}),
-                })
+                c_locators.append(
+                    {
+                        **({"page": c_page} if c_page is not None else {}),
+                        **({"heading": c_heading} if c_heading else {}),
+                        **({"context_header": c_header} if c_header else {}),
+                    }
+                )
             session.add(
                 KnowledgeChunk(
                     source_id=src.id,
@@ -303,37 +344,39 @@ def ingest_kb_document(
     engine: str | None = None,
     force_reparse: bool = False,
 ) -> IngestPipelineResult:
-    """Parse bytes, persist assets, rewrite URLs, and store span-accurate parent/child chunks."""
-    sha256 = hashlib.sha256(content).hexdigest()
+    """Validate, parse via backend.docparser, store images/chunks, and return summary."""
+    config = build_parser_config(settings, engine=engine)
+    validated = validate_and_sniff(content, filename=filename, max_file_bytes=config.max_file_bytes)
+
     existing = session.scalar(
         select(KnowledgeSource).where(
             KnowledgeSource.knowledge_base_id == knowledge_base_id,
-            KnowledgeSource.source_sha256 == sha256,
+            KnowledgeSource.source_sha256 == validated.sha256,
         )
     )
     if existing is not None and not force_reparse and existing.status != "deleted":
         chunks = list(
             session.scalars(
                 select(KnowledgeChunk).where(KnowledgeChunk.source_id == existing.id)
-            ).all()
+            )
         )
+        parent_count = sum(1 for c in chunks if c.chunk_role == "parent")
+        child_count = sum(1 for c in chunks if c.chunk_role == "child")
         img_dir = (asset_root / knowledge_base_id / existing.id).resolve()
-        img_count = sum(1 for _ in img_dir.iterdir()) if img_dir.is_dir() else 0
+        image_count = sum(1 for p in img_dir.iterdir() if p.is_file()) if img_dir.is_dir() else 0
         return IngestPipelineResult(
             source_id=existing.id,
-            parent_count=sum(1 for c in chunks if c.chunk_role == "parent"),
-            child_count=sum(1 for c in chunks if c.chunk_role != "parent"),
-            image_count=img_count,
+            parent_count=parent_count,
+            child_count=child_count,
+            image_count=image_count,
             status=existing.status,
         )
 
-    parsed: ParsedDocument = parse_document_bytes(
-        content, filename=filename, settings=settings, engine=engine
-    )
+    parsed = parse_document(validated.content, filename=validated.filename, config=config)
 
     if existing is not None:
         src = existing
-        src.filename = filename
+        src.filename = validated.filename
         src.status = "processing"
         src.error_message = None
         session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
@@ -341,9 +384,9 @@ def ingest_kb_document(
     else:
         src = KnowledgeSource(
             knowledge_base_id=knowledge_base_id,
-            filename=filename,
-            source_sha256=sha256,
-            artifact_path=f"kb:{knowledge_base_id}/{sha256}",
+            filename=validated.filename,
+            source_sha256=validated.sha256,
+            artifact_path=f"kb:{knowledge_base_id}/{validated.sha256}",
             source_type="upload",
             status="processing",
         )
@@ -354,7 +397,7 @@ def ingest_kb_document(
         session,
         src=src,
         knowledge_base_id=knowledge_base_id,
-        filename=filename,
+        filename=validated.filename,
         parsed=parsed,
         settings=settings,
         asset_root=asset_root,

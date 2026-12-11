@@ -9,18 +9,15 @@ import {
   searchGraph,
   updateGraphConfig,
 } from "@/api/knowledge-base";
-import { getWikiGraph } from "@/api/wiki";
 import EmptyState from "@/components/EmptyState.vue";
-import type { GraphConfig, GraphEntityNode, GraphRelationEdge, WikiGraphResponse } from "@/types/api";
+import type { GraphConfig, GraphEntityNode, GraphRelationEdge } from "@/types/api";
 import { ApiError } from "@/utils/request";
 
 const props = defineProps<{ kbId: string }>();
 
-const graphMode = ref<"entity" | "wiki">("entity");
 const loading = ref(false);
 const entities = ref<GraphEntityNode[]>([]);
 const relations = ref<GraphRelationEdge[]>([]);
-const wikiGraph = ref<WikiGraphResponse | null>(null);
 const filterQuery = ref("");
 const searchQuery = ref("");
 const searching = ref(false);
@@ -49,10 +46,12 @@ interface PositionedEdge {
 }
 
 const layoutNodes = computed<PositionedNode[]>(() => {
-  const rawNodes =
-    graphMode.value === "entity"
-      ? entities.value.map((e) => ({ id: e.id, label: e.name, type: e.entity_type, desc: e.description }))
-      : (wikiGraph.value?.nodes ?? []).map((n) => ({ id: n.id, label: n.title, type: n.page_type, desc: n.slug }));
+  const rawNodes = entities.value.map((e) => ({
+    id: e.id,
+    label: e.name,
+    type: e.entity_type,
+    desc: e.description,
+  }));
   const count = rawNodes.length;
   if (!count) return [];
   const cx = 360;
@@ -72,20 +71,12 @@ const layoutNodes = computed<PositionedNode[]>(() => {
 
 const layoutEdges = computed<PositionedEdge[]>(() => {
   const byId = new Map(layoutNodes.value.map((n) => [n.id, n]));
-  const rawEdges =
-    graphMode.value === "entity"
-      ? relations.value.map((r) => ({
-          id: r.id,
-          s: r.source_entity_id,
-          t: r.target_entity_id,
-          label: r.relation_type,
-        }))
-      : (wikiGraph.value?.edges ?? []).map((e, i) => ({
-          id: `${e.source}-${e.target}-${i}`,
-          s: e.source,
-          t: e.target,
-          label: "wiki-link",
-        }));
+  const rawEdges = relations.value.map((r) => ({
+    id: r.id,
+    s: r.source_entity_id,
+    t: r.target_entity_id,
+    label: r.relation_type,
+  }));
 
   return rawEdges
     .map((e) => {
@@ -102,13 +93,9 @@ const activeNode = computed(() => layoutNodes.value.find((n) => n.id === selecte
 async function loadGraph() {
   loading.value = true;
   try {
-    if (graphMode.value === "entity") {
-      const res = await getGraphOverview(props.kbId, filterQuery.value || undefined, 80);
-      entities.value = res.entities ?? [];
-      relations.value = res.relations ?? [];
-    } else {
-      wikiGraph.value = await getWikiGraph(props.kbId, { mode: "overview", limit: 80 });
-    }
+    const res = await getGraphOverview(props.kbId, filterQuery.value || undefined, 80);
+    entities.value = res.entities ?? [];
+    relations.value = res.relations ?? [];
   } catch (err) {
     MessagePlugin.error(err instanceof ApiError ? err.message : "加载图谱失败");
   } finally {
@@ -123,7 +110,6 @@ async function runGraphSearch() {
     const res = await searchGraph(props.kbId, { query: searchQuery.value.trim(), hops: 2 });
     entities.value = res.entities;
     relations.value = res.relations;
-    graphMode.value = "entity";
     MessagePlugin.success(`召回 ${res.entities.length} 个实体，${res.relations.length} 条关系`);
   } catch (err) {
     MessagePlugin.error(err instanceof ApiError ? err.message : "图谱检索失败");
@@ -187,10 +173,7 @@ onMounted(() => void loadGraph());
   <div class="graph-view">
     <div class="toolbar">
       <div class="toolbar-left">
-        <t-radio-group v-model="graphMode" variant="default-filled" @change="loadGraph">
-          <t-radio-button value="entity">实体关系图谱 (GraphRAG)</t-radio-button>
-          <t-radio-button value="wiki">Wiki 知识网络</t-radio-button>
-        </t-radio-group>
+        <t-tag theme="primary" variant="light">实体关系图谱 (GraphRAG)</t-tag>
         <t-input
           v-model="searchQuery"
           placeholder="多跳图谱检索测试…"
