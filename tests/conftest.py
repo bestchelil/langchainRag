@@ -14,6 +14,7 @@ import backend.db.chat_models  # noqa: F401
 import backend.db.graph_models  # noqa: F401
 import backend.db.knowledge_models  # noqa: F401
 import backend.db.models  # noqa: F401
+import backend.db.wiki_models  # noqa: F401
 from backend.app.config import Settings, get_settings
 from backend.app.factory import create_app
 from backend.app.security import create_access_token, hash_password

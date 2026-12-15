@@ -263,7 +263,7 @@ def test_phase4_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     cfg.set_main_option("script_location", str(root / "migrations"))
     cfg.set_main_option("sqlalchemy.url", db_url)
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "eb7b23a1319c")
     engine = create_engine(db_url)
     try:
         insp = inspect(engine)

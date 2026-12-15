@@ -33,7 +33,9 @@ from backend.app.services.retrieval import (
     KnowledgeRetriever,
     RetrievalOptions,
 )
+from backend.app.services.wiki import is_wiki_enabled_for_kb, load_page_evidence_chunks
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
+from backend.db.wiki_models import WikiPage
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _DDG_RESULT_RE = re.compile(
@@ -667,7 +669,151 @@ def build_agent_tools(
         )
     )
 
-    # 4. 可选工具 web_search（默认关闭）
+    # 4. 可选只读工具 kb_wiki_lookup（仅当会话授权库中有开启 Wiki 的知识库时注册）
+    wiki_enabled_kbs: tuple[str, ...] = ()
+    if allowed_kbs:
+        kb_rows = session.scalars(
+            select(KnowledgeBase).where(KnowledgeBase.id.in_(allowed_kbs))
+        ).all()
+        wiki_enabled_kbs = tuple(
+            kb.id for kb in kb_rows if is_wiki_enabled_for_kb(kb, settings)
+        )
+
+    if wiki_enabled_kbs:
+
+        def _exec_kb_wiki_lookup(raw_args: dict[str, Any]) -> AgentToolResult:
+            try:
+                query_or_slug = _require_str(raw_args, "query_or_slug", max_len=200)
+                top_k = _clamp_int(raw_args, "top_k", 3, low=1, high=5)
+            except ValueError as exc:
+                return _error_result(str(exc), pages=[])
+
+            q_clean = query_or_slug.strip()
+            exact = list(
+                session.scalars(
+                    select(WikiPage)
+                    .where(
+                        WikiPage.knowledge_base_id.in_(wiki_enabled_kbs),
+                        WikiPage.status.in_(("published", "stale")),
+                        WikiPage.slug == q_clean.lower(),
+                    )
+                    .limit(top_k)
+                ).all()
+            )
+            matched = list(exact)
+            if len(matched) < top_k:
+                pattern = f"%{q_clean}%"
+                seen_ids = {p.id for p in matched}
+                extra = session.scalars(
+                    select(WikiPage)
+                    .where(
+                        WikiPage.knowledge_base_id.in_(wiki_enabled_kbs),
+                        WikiPage.status.in_(("published", "stale")),
+                        or_(
+                            WikiPage.slug.ilike(pattern),
+                            WikiPage.title.ilike(pattern),
+                            WikiPage.summary.ilike(pattern),
+                        ),
+                    )
+                    .order_by(WikiPage.updated_at.desc())
+                    .limit(top_k * 2)
+                ).all()
+                for page in extra:
+                    if page.id not in seen_ids:
+                        matched.append(page)
+                        seen_ids.add(page.id)
+                    if len(matched) >= top_k:
+                        break
+
+            pages_public: list[dict[str, Any]] = []
+            pages_llm: list[dict[str, Any]] = []
+            citations: list[CitationItem] = []
+            seen_chunks: set[str] = set()
+
+            for page in matched[:top_k]:
+                ev_chunks = load_page_evidence_chunks(
+                    session,
+                    knowledge_base_id=page.knowledge_base_id,
+                    page_id=page.id,
+                )
+                pages_public.append(
+                    {
+                        "slug": page.slug,
+                        "title": page.title,
+                        "page_type": page.page_type,
+                        "status": page.status,
+                        "summary": page.summary[:220],
+                    }
+                )
+                pages_llm.append(
+                    {
+                        "slug": page.slug,
+                        "title": page.title,
+                        "page_type": page.page_type,
+                        "status": page.status,
+                        "summary": page.summary,
+                        "content": page.content[:1400],
+                        "out_links": list(page.out_links or [])[:12],
+                    }
+                )
+                for ev in ev_chunks[:3]:
+                    cid = str(ev["chunk_id"])
+                    if cid in seen_chunks:
+                        continue
+                    seen_chunks.add(cid)
+                    citations.append(
+                        CitationItem(
+                            index=len(citations) + 1,
+                            chunk_id=cid,
+                            source_id=str(ev["source_id"]),
+                            knowledge_base_id=page.knowledge_base_id,
+                            filename=str(ev["filename"]),
+                            page=ev["page"],
+                            sequence=0,
+                            content=str(ev["content"]),
+                            score=0.75,
+                            retrieval_channels=["wiki"],
+                        )
+                    )
+
+            return AgentToolResult(
+                public_output={"hit_count": len(pages_public), "pages": pages_public},
+                llm_observation={"hit_count": len(pages_llm), "pages": pages_llm},
+                citations=citations,
+            )
+
+        tools.append(
+            AgentTool(
+                definition=ToolDefinition(
+                    name="kb_wiki_lookup",
+                    description=(
+                        "按 slug 或关键词检索当前会话已开启 Auto-Wiki 知识库中的结构化维基词条、"
+                        "摘要、双链与原文证据切片。"
+                    ),
+                    parameters_schema={
+                        "type": "object",
+                        "properties": {
+                            "query_or_slug": {
+                                "type": "string",
+                                "description": "维基词条 slug、标题或核心概念关键词",
+                            },
+                            "top_k": {
+                                "type": "integer",
+                                "description": "返回词条数上限（1-5，默认 3）",
+                                "default": 3,
+                                "minimum": 1,
+                                "maximum": 5,
+                            },
+                        },
+                        "required": ["query_or_slug"],
+                        "additionalProperties": False,
+                    },
+                ),
+                execute=_exec_kb_wiki_lookup,
+            )
+        )
+
+    # 5. 可选工具 web_search（默认关闭）
     if bool(getattr(settings, "web_search_enabled", False)):
         allowed_domains = tuple(getattr(settings, "web_search_allowed_domains", []) or ())
         timeout_sec = max(1, min(int(getattr(settings, "web_search_timeout_sec", 8) or 8), 30))

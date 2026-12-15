@@ -17,6 +17,7 @@ def make_celery() -> Celery:
         backend=settings.celery_result_backend,
         include=[
             "backend.app.services.kb_pipeline",
+            "backend.app.services.wiki.tasks",
         ],
     )
 

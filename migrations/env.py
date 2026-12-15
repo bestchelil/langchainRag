@@ -9,6 +9,7 @@ import backend.db.chat_models  # noqa: F401
 import backend.db.graph_models  # noqa: F401
 import backend.db.knowledge_models  # noqa: F401
 import backend.db.models  # noqa: F401
+import backend.db.wiki_models  # noqa: F401
 from backend.app.config import get_settings
 from backend.db.base import Base
 

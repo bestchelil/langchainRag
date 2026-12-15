@@ -32,6 +32,11 @@ from backend.app.services.knowledge_vector import (
     index_source_chunks,
 )
 from backend.app.services.model_factory import create_model
+from backend.app.services.wiki import (
+    enqueue_kb_wiki_sync,
+    is_wiki_auto_sync_enabled_for_kb,
+    mark_wiki_stale_for_source,
+)
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
 from backend.db.session import get_session_factory
 from backend.docparser import (
@@ -275,6 +280,12 @@ def delete_kb_source(
             if resolved_root in source_dir.parents and source_dir.is_dir():
                 shutil.rmtree(source_dir, ignore_errors=True)
 
+        mark_wiki_stale_for_source(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=source_id,
+            purge_evidence=True,
+        )
         delete_source_graph(session, knowledge_base_id=knowledge_base_id, source_id=source_id)
         session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source_id))
         session.delete(source)
@@ -474,6 +485,18 @@ def process_kb_source_task(
                 engine=engine,
             )
             session.commit()
+            if res.get("status") == "ready":
+                try:
+                    kb = session.get(KnowledgeBase, knowledge_base_id)
+                    if is_wiki_auto_sync_enabled_for_kb(kb, settings):
+                        enqueue_kb_wiki_sync(knowledge_base_id, source_id=source_id)
+                except Exception as exc:
+                    logger.warning(
+                        "Post-ready Auto-Wiki trigger failed safely for kb=%s source=%s: %s",
+                        knowledge_base_id,
+                        source_id,
+                        exc,
+                    )
             return res
         except SourceBusyError as exc:
             session.rollback()

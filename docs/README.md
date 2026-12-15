@@ -17,6 +17,7 @@
 | **Phase 4** | **GraphRAG 构建与 RAG + Graph 融合检索** | ✅ 已完成并验证（55 项单测 / `ruff` / `pyrefly` / `vue-tsc` 全通过） | [04-Phase4-GraphRAG构建与融合检索设计.md](./02-模块开发设计/04-Phase4-GraphRAG构建与融合检索设计.md) |
 | **Phase 5** | **系统级验收、对账运维、部署冒烟与扩展预留验证** | ✅ 已完成并验证（67 项单测 / 82.79% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)、[06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md) |
 | **二期 Ext-1** | **ReAct 原生 Tool Calling Agent 接入** | ✅ 已完成并验证（72 项单测 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md) |
+| **二期 Ext-2** | **Auto-Wiki 知识维基引擎** | ✅ 已完成并验证（`pytest --cov` / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [08-二期-AutoWiki知识维基引擎设计.md](./02-模块开发设计/08-二期-AutoWiki知识维基引擎设计.md) |
 
 ---
 
@@ -47,3 +48,4 @@
 - [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)
 - [06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md)
 - [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md)
+- [08-二期-AutoWiki知识维基引擎设计.md](./02-模块开发设计/08-二期-AutoWiki知识维基引擎设计.md)

@@ -257,9 +257,31 @@ def delete_knowledge_base(
         KgRelation,
         KgRelationEvidence,
     )
+    from backend.db.wiki_models import (
+        WikiFolder,
+        WikiPage,
+        WikiPageEvidence,
+        WikiPageRevision,
+    )
 
-    bind = session.get_bind()
-    existing_tables = set(inspect(bind).get_table_names()) if bind is not None else set()
+    # 使用 session 当前连接做表探测，避免 Engine 级 inspect 在 StaticPool 下触发隐式回滚
+    existing_tables = set(inspect(session.connection()).get_table_names())
+    if WikiPageEvidence.__tablename__ in existing_tables:
+        session.execute(
+            delete(WikiPageEvidence).where(
+                WikiPageEvidence.knowledge_base_id == knowledge_base_id
+            )
+        )
+    if WikiPageRevision.__tablename__ in existing_tables:
+        session.execute(
+            delete(WikiPageRevision).where(
+                WikiPageRevision.knowledge_base_id == knowledge_base_id
+            )
+        )
+    if WikiPage.__tablename__ in existing_tables:
+        session.execute(delete(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id))
+    if WikiFolder.__tablename__ in existing_tables:
+        session.execute(delete(WikiFolder).where(WikiFolder.knowledge_base_id == knowledge_base_id))
     if KgRelationEvidence.__tablename__ in existing_tables:
         session.execute(
             delete(KgRelationEvidence).where(

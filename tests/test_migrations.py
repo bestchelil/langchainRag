@@ -20,6 +20,10 @@ EXPECTED_CORE_TABLES = {
     "kg_relation_evidence",
     "chat_session",
     "chat_message",
+    "wiki_folder",
+    "wiki_page",
+    "wiki_page_revision",
+    "wiki_page_evidence",
 }
 
 
@@ -44,4 +48,3 @@ def test_alembic_upgrade_head_creates_all_core_tables(tmp_path: Path) -> None:
     assert not missing, f"缺少核心表: {sorted(missing)}"
     assert "technical_document" not in tables
     assert "document_chunk" not in tables
-    assert "wiki_page" not in tables

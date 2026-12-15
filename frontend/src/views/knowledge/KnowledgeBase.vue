@@ -10,6 +10,7 @@ import ChunkRetrievalView from "@/views/knowledge/components/ChunkRetrievalView.
 import DocumentListView from "@/views/knowledge/components/DocumentListView.vue";
 import GraphExplorerView from "@/views/knowledge/components/GraphExplorerView.vue";
 import KBShareSettings from "@/views/knowledge/settings/KBShareSettings.vue";
+import WikiBrowser from "@/views/knowledge/wiki/WikiBrowser.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -123,6 +124,9 @@ onMounted(() => {
         </t-tab-panel>
         <t-tab-panel value="graph" :label="t('knowledge.tabs.graph')">
           <div class="tab-body"><GraphExplorerView :key="kbId" :kb-id="kbId" /></div>
+        </t-tab-panel>
+        <t-tab-panel value="wiki" :label="t('knowledge.tabs.wiki')">
+          <div class="tab-body"><WikiBrowser :key="kbId" :kb-id="kbId" /></div>
         </t-tab-panel>
         <t-tab-panel value="settings" :label="t('knowledge.tabs.settings')">
           <div class="tab-body">

@@ -51,7 +51,34 @@ function escapeHtml(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+const CODE_SEGMENT_RE = /(```[\s\S]*?```|`[^`\n]+`)/g;
+const WIKI_LINK_RE = /\[\[([^\]|\r\n]+?)(?:\|([^\]\r\n]+?))?\]\]/g;
+const SAFE_WIKI_SLUG_RE = /^[a-zA-Z0-9\u4e00-\u9fa5][a-zA-Z0-9\u4e00-\u9fa5_-]{0,160}$/;
+
+/** 将安全 [[slug]] / [[slug|label]] 内链转为占位锚点，跳过代码块并拒绝任何协议或 XSS 载荷。 */
+export function preprocessWikiLinks(raw: string): string {
+  if (!raw || !raw.includes("[[")) return raw;
+  const parts = raw.split(CODE_SEGMENT_RE);
+  return parts
+    .map((part, idx) => {
+      // 奇数下标命中代码块或行内代码，原样保留
+      if (idx % 2 === 1) return part;
+      return part.replace(WIKI_LINK_RE, (_full, rawSlug: string, rawLabel?: string) => {
+        const cleanSlug = rawSlug.trim();
+        if (!SAFE_WIKI_SLUG_RE.test(cleanSlug)) {
+          return escapeHtml(`[[${rawSlug}${rawLabel ? `|${rawLabel}` : ""}]]`);
+        }
+        const label = (rawLabel || cleanSlug).trim();
+        const encoded = encodeURIComponent(cleanSlug);
+        return `<a href="#wiki-${encoded}" class="wk-wiki-link" data-wiki-slug="${escapeHtml(cleanSlug)}">${escapeHtml(label)}</a>`;
+      });
+    })
+    .join("");
 }
 
 function getMarked(): Marked {
@@ -94,12 +121,13 @@ function getMarked(): Marked {
   return instance;
 }
 
-/** 渲染并清洗 Markdown（支持 GFM、代码块高亮、KaTeX 公式、Wiki [[slug]] 内链样式占位） */
+/** 渲染并清洗 Markdown（支持 GFM、代码块高亮、KaTeX 公式、安全 Wiki [[slug]] 内链） */
 export function renderMarkdown(raw: string): string {
   if (!raw || !raw.trim()) return "";
-  const html = getMarked().parse(raw) as string;
+  const prepared = preprocessWikiLinks(raw);
+  const html = getMarked().parse(prepared) as string;
   return DOMPurify.sanitize(html, {
     ADD_TAGS: ["math", "semantics", "mrow", "mi", "mo", "mn", "msup", "msub", "mfrac", "annotation"],
-    ADD_ATTR: ["target", "rel", "class", "style", "aria-hidden"],
+    ADD_ATTR: ["target", "rel", "class", "style", "aria-hidden", "data-wiki-slug"],
   });
 }
