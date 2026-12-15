@@ -37,7 +37,6 @@ def sync_kb_wiki_task(
     refresh_stale_only: bool = False,
 ) -> dict[str, Any]:
     """Celery 异步执行指定知识库的 Auto-Wiki 生成/增量刷新任务。"""
-    del self
     settings = get_settings()
     try:
         with get_session_factory()() as session:
@@ -64,6 +63,20 @@ def sync_kb_wiki_task(
         logger.info("Wiki sync skipped because KB=%s is busy: %s", knowledge_base_id, exc)
         return {"knowledge_base_id": knowledge_base_id, "status": "busy"}
     except Exception as exc:
+        err_lower = str(exc).lower()
+        retries = int(getattr(getattr(self, "request", None), "retries", 0) or 0)
+        max_retries = int(getattr(self, "max_retries", 0) or 0)
+        if (
+            ("deadlock" in err_lower or "1213" in err_lower)
+            and retries < max_retries
+            and callable(getattr(self, "retry", None))
+        ):
+            logger.warning(
+                "Auto-Wiki encountered transient DB deadlock for kb=%s, retrying: %s",
+                knowledge_base_id,
+                exc,
+            )
+            raise self.retry(exc=exc, countdown=2) from exc
         logger.warning(
             "Auto-Wiki async sync failed for kb=%s source=%s: %s",
             knowledge_base_id,

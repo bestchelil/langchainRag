@@ -233,6 +233,8 @@ def delete_knowledge_base(
     _: User = Depends(require_kb_role(KbRole.owner)),
     settings=Depends(get_settings),
 ):
+    from backend.app.services.wiki import WikiBusyError, wiki_kb_lock
+
     kb = session.get(KnowledgeBase, knowledge_base_id)
     if kb is None:
         raise HTTPException(status_code=404, detail="知识库不存在")
@@ -243,69 +245,85 @@ def delete_knowledge_base(
             )
         ).all()
     )
-    for sid in source_ids:
-        delete_kb_source(
-            session,
-            knowledge_base_id=knowledge_base_id,
-            source_id=sid,
-            settings=settings,
-        )
-    # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite）。
-    from backend.db.graph_models import (
-        KgEntity,
-        KgEntityEvidence,
-        KgRelation,
-        KgRelationEvidence,
-    )
-    from backend.db.wiki_models import (
-        WikiFolder,
-        WikiPage,
-        WikiPageEvidence,
-        WikiPageRevision,
-    )
+    try:
+        with wiki_kb_lock(session, knowledge_base_id):
+            for sid in source_ids:
+                delete_kb_source(
+                    session,
+                    knowledge_base_id=knowledge_base_id,
+                    source_id=sid,
+                    settings=settings,
+                )
+            # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite）。
+            from backend.db.graph_models import (
+                KgEntity,
+                KgEntityEvidence,
+                KgRelation,
+                KgRelationEvidence,
+            )
+            from backend.db.wiki_models import (
+                WikiFolder,
+                WikiPage,
+                WikiPageEvidence,
+                WikiPageRevision,
+            )
 
-    # 使用 session 当前连接做表探测，避免 Engine 级 inspect 在 StaticPool 下触发隐式回滚
-    existing_tables = set(inspect(session.connection()).get_table_names())
-    if WikiPageEvidence.__tablename__ in existing_tables:
-        session.execute(
-            delete(WikiPageEvidence).where(
-                WikiPageEvidence.knowledge_base_id == knowledge_base_id
-            )
-        )
-    if WikiPageRevision.__tablename__ in existing_tables:
-        session.execute(
-            delete(WikiPageRevision).where(
-                WikiPageRevision.knowledge_base_id == knowledge_base_id
-            )
-        )
-    if WikiPage.__tablename__ in existing_tables:
-        session.execute(delete(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id))
-    if WikiFolder.__tablename__ in existing_tables:
-        session.execute(delete(WikiFolder).where(WikiFolder.knowledge_base_id == knowledge_base_id))
-    if KgRelationEvidence.__tablename__ in existing_tables:
-        session.execute(
-            delete(KgRelationEvidence).where(
-                KgRelationEvidence.knowledge_base_id == knowledge_base_id
-            )
-        )
-    if KgEntityEvidence.__tablename__ in existing_tables:
-        session.execute(
-            delete(KgEntityEvidence).where(
-                KgEntityEvidence.knowledge_base_id == knowledge_base_id
-            )
-        )
-    if KgRelation.__tablename__ in existing_tables:
-        session.execute(delete(KgRelation).where(KgRelation.knowledge_base_id == knowledge_base_id))
-    if KgEntity.__tablename__ in existing_tables:
-        session.execute(delete(KgEntity).where(KgEntity.knowledge_base_id == knowledge_base_id))
-    if KnowledgeBaseMember.__tablename__ in existing_tables:
-        session.execute(
-            delete(KnowledgeBaseMember).where(
-                KnowledgeBaseMember.knowledge_base_id == knowledge_base_id
-            )
-        )
-    session.delete(kb)
-    session.commit()
+            # 使用 session 当前连接做表探测，避免 Engine 级 inspect 在 StaticPool 下触发隐式回滚
+            existing_tables = set(inspect(session.connection()).get_table_names())
+            if WikiPageEvidence.__tablename__ in existing_tables:
+                session.execute(
+                    delete(WikiPageEvidence).where(
+                        WikiPageEvidence.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            if WikiPageRevision.__tablename__ in existing_tables:
+                session.execute(
+                    delete(WikiPageRevision).where(
+                        WikiPageRevision.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            if WikiPage.__tablename__ in existing_tables:
+                session.execute(
+                    delete(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id)
+                )
+            if WikiFolder.__tablename__ in existing_tables:
+                session.execute(
+                    delete(WikiFolder).where(WikiFolder.knowledge_base_id == knowledge_base_id)
+                )
+            if KgRelationEvidence.__tablename__ in existing_tables:
+                session.execute(
+                    delete(KgRelationEvidence).where(
+                        KgRelationEvidence.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            if KgEntityEvidence.__tablename__ in existing_tables:
+                session.execute(
+                    delete(KgEntityEvidence).where(
+                        KgEntityEvidence.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            if KgRelation.__tablename__ in existing_tables:
+                session.execute(
+                    delete(KgRelation).where(KgRelation.knowledge_base_id == knowledge_base_id)
+                )
+            if KgEntity.__tablename__ in existing_tables:
+                session.execute(
+                    delete(KgEntity).where(KgEntity.knowledge_base_id == knowledge_base_id)
+                )
+            if KnowledgeBaseMember.__tablename__ in existing_tables:
+                session.execute(
+                    delete(KnowledgeBaseMember).where(
+                        KnowledgeBaseMember.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            session.delete(kb)
+            session.commit()
+    except (SourceBusyError, WikiBusyError) as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except SourceDeletionError as exc:
+        session.rollback()
+        raise HTTPException(status_code=502, detail=str(exc)) from None
     asset_root = Path(getattr(settings, "kb_asset_dir", Path("data/kb_assets"))).resolve()
     kb_dir = (asset_root / knowledge_base_id).resolve()
     if asset_root in kb_dir.parents and kb_dir.is_dir():

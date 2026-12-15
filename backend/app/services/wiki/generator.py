@@ -115,6 +115,9 @@ def wiki_kb_lock(session: Session, knowledge_base_id: str) -> Iterator[None]:
             raise WikiBusyError(f"knowledge_base {knowledge_base_id} wiki task is busy")
         try:
             yield
+        except Exception:
+            session.rollback()
+            raise
         finally:
             try:
                 session.execute(
