@@ -31,6 +31,8 @@ class EvidenceChunk:
     rerank_score: float | None = None
     score: float = 0.0
     rank: int = 0
+    retrieval_channels: list[str] = field(default_factory=list)
+    graph_score: float | None = None
 
     def to_gate_dict(self) -> dict[str, Any]:
         """转换为澄清门控模块（query_gate）使用的轻量字典视图。"""
@@ -86,6 +88,8 @@ class CitationItem:
     rrf_score: float | None = None
     rerank_score: float | None = None
     locators: list[dict[str, Any]] = field(default_factory=list)
+    retrieval_channels: list[str] = field(default_factory=list)
+    graph_score: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """序列化为 JSON 友好字典，供 SSE 事件和数据库 JSON 字段使用。"""
@@ -111,6 +115,10 @@ class CitationItem:
             data["rrf_score"] = round(float(self.rrf_score), 6)
         if self.rerank_score is not None:
             data["rerank_score"] = round(float(self.rerank_score), 6)
+        if self.graph_score is not None:
+            data["graph_score"] = round(float(self.graph_score), 6)
+        if self.retrieval_channels:
+            data["retrieval_channels"] = list(self.retrieval_channels)
         return data
 
 
@@ -125,6 +133,9 @@ class RetrievalOptions:
     mode: RetrievalMode = "hybrid"
     expand_parents: bool = True
     rerank_enabled: bool | None = None
+    graph_enabled: bool | None = None
+    graph_hops: int | None = None
+    graph_budget_ratio: float | None = None
 
 
 @dataclass

@@ -185,7 +185,7 @@ def test_phase2_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     cfg.set_main_option("script_location", str(root / "migrations"))
     cfg.set_main_option("sqlalchemy.url", db_url)
 
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, "36ddcc21d0eb")
     engine = create_engine(db_url)
     try:
         cols_head = {c["name"] for c in inspect(engine).get_columns("knowledge_source")}
@@ -202,7 +202,7 @@ def test_phase2_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     }
     assert expected_new.issubset(cols_head)
 
-    command.downgrade(cfg, "-1")
+    command.downgrade(cfg, "c97f7ee38f68")
     engine = create_engine(db_url)
     try:
         cols_prev = {c["name"] for c in inspect(engine).get_columns("knowledge_source")}

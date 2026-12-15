@@ -1,4 +1,4 @@
-"""多知识库隔离混合检索编排器（Phase 3）。
+"""多知识库隔离混合检索编排器（Phase 3 基座，供 Phase 4 HybridGraphRetriever 复用）。
 
 核心链路：
   多库独立隔离召回（Dense + BM25，强制携带 kb_id + model_id + generation）
@@ -6,7 +6,7 @@
     → 单库 RRF 融合并保留双路得分与排名
     → 跨库候选汇总与 Reranker 精排（Cross-Encoder / 修复后的词级 MMR）
     → 按 parent_id 去重展开父块 + 字符预算贪心合并
-    → 产出标准 EvidenceBundle（预留 Phase 4 GraphRAG 槽位）
+    → 产出标准 EvidenceBundle
 """
 
 from __future__ import annotations
@@ -71,6 +71,7 @@ def _annotate_single_path(
             "rrf_score": None,
             "score": score,
             "rank": idx,
+            "retrieval_channels": [path],
             "_chunk": chunk,
             "_source": source,
         }
@@ -139,48 +140,25 @@ class KnowledgeRetriever:
 
         return top_k, recall_k, rrf_k, budget_chars, opts.mode, opts.expand_parents, rerank_enabled
 
-    def retrieve(
-        self,
-        *,
-        query: str,
-        knowledge_base_ids: Sequence[str],
-        options: RetrievalOptions | None = None,
-    ) -> EvidenceBundle:
-        """执行单库或多库混合检索，返回可直接供问答与引用展示消费的 EvidenceBundle。"""
-        clean_query = query.strip()
-        unique_kb_ids = list(
-            dict.fromkeys(kid for kid in knowledge_base_ids if kid and kid.strip())
-        )
-        if not clean_query or not unique_kb_ids:
-            budget = (options.budget_chars if options and options.budget_chars else None) or int(
-                getattr(self.settings, "retrieval_budget_chars", 4000)
-            )
-            return EvidenceBundle(
-                query=clean_query,
-                knowledge_base_ids=unique_kb_ids,
-                budget_chars=budget,
-                retrieval_meta={"mode": options.mode if options else "hybrid", "empty_input": True},
-            )
-
+    def _load_ordered_kbs(self, unique_kb_ids: Sequence[str]) -> list[KnowledgeBase]:
         kbs_rows = list(
             self.session.scalars(
                 select(KnowledgeBase).where(KnowledgeBase.id.in_(unique_kb_ids))
             ).all()
         )
         kb_by_id = {kb.id: kb for kb in kbs_rows}
-        ordered_kbs = [kb_by_id[kid] for kid in unique_kb_ids if kid in kb_by_id]
+        return [kb_by_id[kid] for kid in unique_kb_ids if kid in kb_by_id]
 
-        top_k, recall_k, rrf_k, budget_chars, mode, expand_flag, rerank_enabled = (
-            self._resolve_params(ordered_kbs, options)
-        )
-        if not ordered_kbs:
-            return EvidenceBundle(
-                query=clean_query,
-                knowledge_base_ids=unique_kb_ids,
-                budget_chars=budget_chars,
-                retrieval_meta={"mode": mode, "warnings": ["未找到可用知识库"]},
-            )
-
+    def _recall_rag_candidates(
+        self,
+        *,
+        ordered_kbs: Sequence[KnowledgeBase],
+        clean_query: str,
+        recall_k: int,
+        rrf_k: int,
+        mode: RetrievalMode,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """执行多知识库隔离 Dense + BM25 召回、SQL 权威校验与单库 RRF 融合。"""
         dimension = int(getattr(self.settings, "embedding_dim", 1024))
         embedding_model_id = str(getattr(self.settings, "embedding_model", "") or "").strip()
         _validate_dimension(dimension)
@@ -263,25 +241,29 @@ class KnowledgeRetriever:
                     chunk, source = by_cid[str(row["chunk_id"])]
                     row["_chunk"] = chunk
                     row["_source"] = source
+                    channels = []
+                    if row.get("dense_rank") is not None:
+                        channels.append("dense")
+                    if row.get("sparse_rank") is not None:
+                        channels.append("sparse")
+                    row["retrieval_channels"] = channels
                 pooled_candidates.extend(merged)
             elif dense_verified:
                 pooled_candidates.extend(_annotate_single_path(dense_verified, path="dense"))
             elif sparse_verified:
                 pooled_candidates.extend(_annotate_single_path(sparse_verified, path="sparse"))
 
-        if not pooled_candidates:
-            return EvidenceBundle(
-                query=clean_query,
-                knowledge_base_ids=[kb.id for kb in ordered_kbs],
-                budget_chars=budget_chars,
-                retrieval_meta={
-                    "mode": mode,
-                    "candidate_count": 0,
-                    "warnings": warnings,
-                },
-            )
+        return pooled_candidates, warnings
 
-        # 跨库合并后统一预排序再交给 Reranker 精排
+    def _rerank_to_evidence_chunks(
+        self,
+        *,
+        clean_query: str,
+        pooled_candidates: list[dict[str, Any]],
+        top_k: int,
+        rerank_enabled: bool | None,
+    ) -> tuple[list[EvidenceChunk], str]:
+        """跨库候选预排序、统一 Reranker 精排，并批量补充直属父块 sequence。"""
         pooled_candidates.sort(
             key=lambda item: float(item.get("rrf_score") or item.get("score") or 0.0),
             reverse=True,
@@ -299,7 +281,6 @@ class KnowledgeRetriever:
             only["rank"] = 1
             final_rows = [only]
 
-        # 批量补充直属父块 sequence，便于前端展示 #parent_seq
         parent_ids = {
             row["_chunk"].parent_id
             for row in final_rows
@@ -343,44 +324,52 @@ class KnowledgeRetriever:
                     rerank_score=row.get("rerank_score"),
                     score=float(raw_score or 0.0),
                     rank=int(row.get("rank", idx)),
+                    retrieval_channels=list(row.get("retrieval_channels") or []),
+                    graph_score=row.get("graph_score"),
                 )
             )
+        return evidence_chunks, type(reranker).__name__
 
+    def _build_parent_groups(
+        self,
+        evidence_chunks: Sequence[EvidenceChunk],
+        *,
+        expand_flag: bool,
+    ) -> list[ParentGroup]:
         if expand_flag:
-            parent_groups = expand_parents(self.session, evidence_chunks)
-        else:
-            parent_groups = [
-                ParentGroup(
-                    block=ContextBlock(
-                        block_id=ev.chunk_id,
-                        parent_id=ev.parent_id,
-                        source_id=ev.source_id,
-                        knowledge_base_id=ev.knowledge_base_id,
-                        filename=ev.filename,
-                        sequence=ev.sequence,
-                        content=ev.content,
-                        truncated=False,
-                        hit_child_ids=[ev.chunk_id],
-                        hit_child_seqs=[ev.sequence],
-                        page=ev.page,
-                        block_type=ev.block_type,
-                        locators=list(ev.locators),
-                        score=ev.score,
-                    ),
-                    matching_children=[ev],
-                )
-                for ev in evidence_chunks
-            ]
+            return expand_parents(self.session, evidence_chunks)
+        return [
+            ParentGroup(
+                block=ContextBlock(
+                    block_id=ev.chunk_id,
+                    parent_id=ev.parent_id,
+                    source_id=ev.source_id,
+                    knowledge_base_id=ev.knowledge_base_id,
+                    filename=ev.filename,
+                    sequence=ev.sequence,
+                    content=ev.content,
+                    truncated=False,
+                    hit_child_ids=[ev.chunk_id],
+                    hit_child_seqs=[ev.sequence],
+                    page=ev.page,
+                    block_type=ev.block_type,
+                    locators=list(ev.locators),
+                    score=ev.score,
+                ),
+                matching_children=[ev],
+            )
+            for ev in evidence_chunks
+        ]
 
-        context_blocks, context_chars = merge_with_budget(
-            parent_groups, budget_chars=budget_chars
-        )
-
-        # 用展开后的父块正文反哺引用项的 parent_content，方便抽屉展示完整上下文
+    @staticmethod
+    def _build_citations(
+        evidence_chunks: Sequence[EvidenceChunk],
+        parent_groups: Sequence[ParentGroup],
+    ) -> list[CitationItem]:
         parent_text_by_id: dict[str, str] = {
             g.block.parent_id: g.block.content for g in parent_groups if g.block.parent_id
         }
-        citations = [
+        return [
             CitationItem(
                 index=idx,
                 chunk_id=ev.chunk_id,
@@ -397,9 +386,78 @@ class KnowledgeRetriever:
                 rrf_score=ev.rrf_score,
                 rerank_score=ev.rerank_score,
                 locators=ev.locators,
+                retrieval_channels=ev.retrieval_channels,
+                graph_score=ev.graph_score,
             )
             for idx, ev in enumerate(evidence_chunks, start=1)
         ]
+
+    def retrieve(
+        self,
+        *,
+        query: str,
+        knowledge_base_ids: Sequence[str],
+        options: RetrievalOptions | None = None,
+    ) -> EvidenceBundle:
+        """执行单库或多库混合检索，返回可直接供问答与引用展示消费的 EvidenceBundle。"""
+        clean_query = query.strip()
+        unique_kb_ids = list(
+            dict.fromkeys(kid for kid in knowledge_base_ids if kid and kid.strip())
+        )
+        if not clean_query or not unique_kb_ids:
+            budget = (options.budget_chars if options and options.budget_chars else None) or int(
+                getattr(self.settings, "retrieval_budget_chars", 4000)
+            )
+            return EvidenceBundle(
+                query=clean_query,
+                knowledge_base_ids=unique_kb_ids,
+                budget_chars=budget,
+                retrieval_meta={"mode": options.mode if options else "hybrid", "empty_input": True},
+            )
+
+        ordered_kbs = self._load_ordered_kbs(unique_kb_ids)
+        top_k, recall_k, rrf_k, budget_chars, mode, expand_flag, rerank_enabled = (
+            self._resolve_params(ordered_kbs, options)
+        )
+        if not ordered_kbs:
+            return EvidenceBundle(
+                query=clean_query,
+                knowledge_base_ids=unique_kb_ids,
+                budget_chars=budget_chars,
+                retrieval_meta={"mode": mode, "warnings": ["未找到可用知识库"]},
+            )
+
+        pooled_candidates, warnings = self._recall_rag_candidates(
+            ordered_kbs=ordered_kbs,
+            clean_query=clean_query,
+            recall_k=recall_k,
+            rrf_k=rrf_k,
+            mode=mode,
+        )
+
+        if not pooled_candidates:
+            return EvidenceBundle(
+                query=clean_query,
+                knowledge_base_ids=[kb.id for kb in ordered_kbs],
+                budget_chars=budget_chars,
+                retrieval_meta={
+                    "mode": mode,
+                    "candidate_count": 0,
+                    "warnings": warnings,
+                },
+            )
+
+        evidence_chunks, reranker_name = self._rerank_to_evidence_chunks(
+            clean_query=clean_query,
+            pooled_candidates=pooled_candidates,
+            top_k=top_k,
+            rerank_enabled=rerank_enabled,
+        )
+        parent_groups = self._build_parent_groups(evidence_chunks, expand_flag=expand_flag)
+        context_blocks, context_chars = merge_with_budget(
+            parent_groups, budget_chars=budget_chars
+        )
+        citations = self._build_citations(evidence_chunks, parent_groups)
 
         return EvidenceBundle(
             query=clean_query,
@@ -415,7 +473,7 @@ class KnowledgeRetriever:
                 "candidate_count": len(pooled_candidates),
                 "hit_count": len(evidence_chunks),
                 "context_block_count": len(context_blocks),
-                "reranker": type(reranker).__name__,
+                "reranker": reranker_name,
                 "warnings": warnings,
             },
         )

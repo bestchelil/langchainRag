@@ -1,5 +1,6 @@
 """Isolated knowledge-base management, unified ingestion, and vector search APIs."""
 
+import shutil
 from pathlib import Path
 from typing import Any, Literal
 
@@ -28,7 +29,11 @@ from backend.app.services.knowledge_embedding import (
     OpenAICompatibleEmbeddings,
 )
 from backend.app.services.knowledge_vector import KnowledgeVectorError
-from backend.app.services.retrieval import KnowledgeRetriever, RetrievalOptions
+from backend.app.services.retrieval import (
+    HybridGraphRetriever,
+    KnowledgeRetriever,
+    RetrievalOptions,
+)
 from backend.db.knowledge_models import (
     KbRole,
     KnowledgeBase,
@@ -246,10 +251,27 @@ def delete_knowledge_base(
             settings=settings,
         )
     # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite）。
-    from backend.db.graph_models import KgEntity, KgRelation
+    from backend.db.graph_models import (
+        KgEntity,
+        KgEntityEvidence,
+        KgRelation,
+        KgRelationEvidence,
+    )
 
     bind = session.get_bind()
     existing_tables = set(inspect(bind).get_table_names()) if bind is not None else set()
+    if KgRelationEvidence.__tablename__ in existing_tables:
+        session.execute(
+            delete(KgRelationEvidence).where(
+                KgRelationEvidence.knowledge_base_id == knowledge_base_id
+            )
+        )
+    if KgEntityEvidence.__tablename__ in existing_tables:
+        session.execute(
+            delete(KgEntityEvidence).where(
+                KgEntityEvidence.knowledge_base_id == knowledge_base_id
+            )
+        )
     if KgRelation.__tablename__ in existing_tables:
         session.execute(delete(KgRelation).where(KgRelation.knowledge_base_id == knowledge_base_id))
     if KgEntity.__tablename__ in existing_tables:
@@ -262,6 +284,10 @@ def delete_knowledge_base(
         )
     session.delete(kb)
     session.commit()
+    asset_root = Path(getattr(settings, "kb_asset_dir", Path("data/kb_assets"))).resolve()
+    kb_dir = (asset_root / knowledge_base_id).resolve()
+    if asset_root in kb_dir.parents and kb_dir.is_dir():
+        shutil.rmtree(kb_dir, ignore_errors=True)
 
 
 @router.get("/{knowledge_base_id}/members")
@@ -342,7 +368,7 @@ def remove_kb_member(
 
 
 def build_kb_search_retriever(
-    session: Session, settings: Settings
+    session: Session, settings: Settings, *, include_graph: bool = False
 ) -> KnowledgeRetriever:
     """构造单库/多库检索编排器，便于 API 与测试统一替换依赖。"""
     embeddings = OpenAICompatibleEmbeddings(
@@ -355,6 +381,13 @@ def build_kb_search_retriever(
         collection_name=settings.isolated_milvus_collection,
         dimension=settings.embedding_dim,
     )
+    if include_graph:
+        return HybridGraphRetriever(
+            session=session,
+            embeddings=embeddings,
+            vector_store=backend,
+            settings=settings,
+        )
     return KnowledgeRetriever(
         session=session,
         embeddings=embeddings,
@@ -370,11 +403,12 @@ def search_vector(
     top_k: int = Query(default=5, ge=1, le=20),
     expand_parents: bool = Query(default=False),
     mode: Literal["hybrid", "dense", "sparse"] = Query(default="hybrid"),
+    include_graph: bool = Query(default=False),
     session: Session = Depends(get_db),
     user: User = Depends(require_kb_role(KbRole.owner, KbRole.editor, KbRole.viewer)),
     settings: Settings = Depends(get_settings),
 ):
-    """隔离混合检索接口：默认执行 Dense + BM25 + RRF + Rerank，并可选展开父块。"""
+    """隔离混合检索接口：默认执行 Dense + BM25 + RRF + Rerank，可选 Graph 联合召回与展开父块。"""
     query = q.strip()
     if not query:
         raise HTTPException(status_code=422, detail="查询内容不能为空")
@@ -385,7 +419,11 @@ def search_vector(
     if not settings.isolated_milvus_uri or not settings.isolated_milvus_collection:
         raise HTTPException(status_code=503, detail="隔离向量库未配置")
     try:
-        retriever = build_kb_search_retriever(session, settings)
+        retriever = (
+            build_kb_search_retriever(session, settings, include_graph=True)
+            if include_graph
+            else build_kb_search_retriever(session, settings)
+        )
         bundle = retriever.retrieve(
             query=query,
             knowledge_base_ids=[knowledge_base_id],
@@ -393,6 +431,7 @@ def search_vector(
                 top_k=top_k,
                 mode=mode,
                 expand_parents=expand_parents,
+                graph_enabled=True if include_graph else None,
             ),
         )
     except (KnowledgeEmbeddingError, KnowledgeVectorError, IsolatedMilvusError):
@@ -420,6 +459,10 @@ def search_vector(
             "page": ev.page,
             "locators": ev.locators,
         }
+        if ev.retrieval_channels:
+            item["retrieval_channels"] = ev.retrieval_channels
+        if ev.graph_score is not None:
+            item["graph_score"] = round(ev.graph_score, 6)
         if expand_parents:
             item["parent_id"] = ev.parent_id
             parent_text = parent_by_id.get(ev.parent_id) if ev.parent_id else None
@@ -484,6 +527,8 @@ def _serialize_source_meta(source: KnowledgeSource) -> dict[str, Any]:
         "status": source.status,
         "failed_stage": source.failed_stage,
         "error_message": source.error_message,
+        "graph_status": source.graph_status,
+        "graph_error": source.graph_error,
         "parent_count": int(source.parent_count or 0),
         "child_count": int(source.child_count or 0),
         "indexed_chunk_count": int(source.indexed_chunk_count or 0),

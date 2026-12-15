@@ -37,3 +37,5 @@ class ChatMessage(TimestampMixin, Base):
     )
     tool_calls: Mapped[list] = mapped_column(JSON, default=list)
     citations: Mapped[list] = mapped_column(JSON, default=list)
+    # Phase 4 GraphRAG 双溯源：保存本条回答参考的知识图谱三元组列表
+    graph_triples: Mapped[list | None] = mapped_column(JSON, nullable=True)

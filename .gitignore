@@ -1,6 +1,7 @@
 .env
 .venv/
 .idea/
+.acl-recovery/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -16,6 +17,7 @@ htmlcov/
 # 前端与包管理器产物：保留源码和 lockfile，不提交依赖/构建/缓存。
 node_modules/
 frontend/dist/
+frontend/.vite-tmp/
 .npm-cache/
 .pnpm-store/
 

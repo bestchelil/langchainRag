@@ -1,4 +1,4 @@
-"""GraphRAG package: two-stage entity/relation extraction and provenance-verified retrieval."""
+"""GraphRAG package: GraphStore implementation, two-stage extraction, and k-hop retrieval."""
 
 from backend.app.services.graph_rag.extractor import (
     ENTITY_TYPES,
@@ -20,12 +20,14 @@ from backend.app.services.graph_rag.retriever import (
     get_kb_graph_overview,
     graph_search,
 )
+from backend.app.services.graph_rag.store import MySQLGraphStore
 
 __all__ = [
     "ENTITY_TYPES",
     "ExtractedEntity",
     "ExtractedRelation",
     "GraphSearchResult",
+    "MySQLGraphStore",
     "Triple",
     "delete_source_graph",
     "extract_and_store_triples",

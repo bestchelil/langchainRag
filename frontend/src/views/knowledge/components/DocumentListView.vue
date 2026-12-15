@@ -40,7 +40,12 @@ function clearPoll() {
 
 function schedulePollIfNeeded() {
   clearPoll();
-  if (sources.value.some((s) => s.status && IN_PROGRESS_STATUSES.has(s.status))) {
+  if (
+    sources.value.some(
+      (s) =>
+        (s.status && IN_PROGRESS_STATUSES.has(s.status)) || s.graph_status === "building",
+    )
+  ) {
     pollTimer = setTimeout(() => {
       void loadSources(offset.value, true);
     }, 2500);
@@ -182,9 +187,22 @@ onBeforeUnmount(() => clearPoll());
               {{ src.parent_count ?? 0 }}P / {{ src.child_count ?? 0 }}C · {{ src.indexed_chunk_count ?? 0 }}vec
             </td>
             <td>
-              <StatusBadge :status="src.status || 'ready'" />
+              <div class="status-cell">
+                <StatusBadge :status="src.status || 'ready'" />
+                <StatusBadge
+                  v-if="src.graph_status && src.graph_status !== 'none'"
+                  :status="src.graph_status"
+                  :overrides="{
+                    ready: { label: '图谱已就绪', kind: 'success' },
+                    failed: { label: '图谱失败', kind: 'warning' },
+                  }"
+                />
+              </div>
               <div v-if="src.error_message" class="err-msg">
                 <span v-if="src.failed_stage">[{{ src.failed_stage }}] </span>{{ src.error_message }}
+              </div>
+              <div v-if="src.graph_error" class="err-msg">
+                [graph] {{ src.graph_error }}
               </div>
             </td>
             <td class="mono">{{ src.id }}</td>
@@ -305,6 +323,7 @@ onBeforeUnmount(() => clearPoll());
 .cell-name { font-weight: 600; }
 .mono { font-family: var(--app-font-family-mono); font-size: 12px; color: var(--td-text-color-placeholder); }
 .col-act { text-align: right; }
+.status-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .err-msg { font-size: 12px; color: var(--td-error-color); margin-top: 2px; }
 .pager { margin-top: 14px; display: flex; justify-content: center; gap: 10px; }
 .drop-area {

@@ -15,6 +15,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.services.chunker import chunk_parent_child_spans, format_context_header
+from backend.app.services.graph_rag import delete_source_graph
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
 from backend.docparser import (
     EngineType,
@@ -391,6 +392,10 @@ def stage_kb_source(
         src.child_count = 0
         src.indexed_chunk_count = 0
         src.parser_engine = None
+        src.graph_status = "none"
+        src.graph_error = None
+        # 删除旧切片前先按索引撤回图谱证据，避免留下孤立实体/边或失效外键
+        delete_source_graph(session, knowledge_base_id=knowledge_base_id, source_id=src.id)
         session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
         session.flush()
     else:
@@ -444,6 +449,11 @@ def parse_and_chunk_staged_source(
     if actual_engine:
         source.parser_engine = actual_engine[:32]
 
+    delete_source_graph(
+        session,
+        knowledge_base_id=source.knowledge_base_id,
+        source_id=source.id,
+    )
     session.execute(delete(KnowledgeChunk).where(KnowledgeChunk.source_id == source.id))
     session.flush()
 

@@ -31,7 +31,7 @@ const refCount = computed(() => {
       (props.message.askResult.context_blocks?.length ?? 0)
     );
   }
-  return props.message.citations?.length ?? 0;
+  return (props.message.citations?.length ?? 0) + (props.message.graph_triples?.length ?? 0);
 });
 
 async function copyText() {
@@ -108,11 +108,11 @@ async function copyText() {
         </div>
       </template>
 
-      <!-- 引用标签与底部操作栏 -->
-      <div v-if="message.citations?.length" class="citation-chips">
+      <!-- 引用标签与图谱三元组标签、底部操作栏 -->
+      <div v-if="message.citations?.length || message.graph_triples?.length" class="citation-chips">
         <t-tag
           v-for="(c, idx) in message.citations"
-          :key="idx"
+          :key="`cit-${idx}`"
           size="small"
           theme="primary"
           variant="light"
@@ -120,6 +120,16 @@ async function copyText() {
           @click="emit('openReferences')"
         >
           {{ c.filename || c.chunk_id }}<template v-if="c.page"> · P{{ c.page }}</template>
+        </t-tag>
+        <t-tag
+          v-if="message.graph_triples?.length"
+          size="small"
+          theme="success"
+          variant="light"
+          class="citation-chip"
+          @click="emit('openReferences')"
+        >
+          图谱关联 {{ message.graph_triples.length }} 条三元组
         </t-tag>
       </div>
 

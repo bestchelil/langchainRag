@@ -16,6 +16,8 @@ EXPECTED_CORE_TABLES = {
     "knowledge_chunk",
     "kg_entity",
     "kg_relation",
+    "kg_entity_evidence",
+    "kg_relation_evidence",
     "chat_session",
     "chat_message",
 }

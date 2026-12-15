@@ -1,0 +1,17 @@
+.git/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.acl-recovery/
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+frontend/
+tests/
+docs/
+backend/data/
+*.db
+.env

@@ -19,10 +19,11 @@ from backend.app.services.retrieval import (
 logger = logging.getLogger(__name__)
 
 RAG_SYSTEM_PROMPT = (
-    "你是一名{assistant_role}。请**仅依据**下面提供的检索文档片段回答用户问题，"
-    "不要编造片段中不存在的结论或参数。\n"
+    "你是一名{assistant_role}。请**仅依据**下面提供的检索文档片段与知识图谱关联信息回答用户问题，"
+    "不要编造片段或图谱中不存在的结论或参数。\n"
+    "当提供【知识图谱关联信息】时，可结合跨段落的实体关系脉络进行推理整合，但核心事实仍以文档片段为准。\n"
     "回答时请在关键结论后标注来源，格式为【文件名 · 第M页】（若未标注页码则写【文件名】）。\n"
-    "如果检索片段中没有相关信息，请明确说明“未在已关联的知识库文档中找到相关依据”。"
+    "如果检索片段和图谱中均没有相关信息，请明确说明“未在已关联的知识库文档中找到相关依据”。"
 )
 
 
@@ -130,6 +131,8 @@ class KnowledgeQAService:
                     "thinking_trace": "",
                     "tool_calls": [],
                     "citations": [],
+                    "graph_triples": [],
+                    "graph_summary": "",
                     "clarifications": [],
                     "retrieval_meta": {},
                 },
@@ -183,6 +186,8 @@ class KnowledgeQAService:
                             "thinking_trace": "",
                             "tool_calls": [],
                             "citations": citations_payload,
+                            "graph_triples": bundle.graph_triples,
+                            "graph_summary": bundle.graph_summary,
                             "clarifications": clarifications,
                             "retrieval_meta": bundle.retrieval_meta,
                         },
@@ -229,6 +234,8 @@ class KnowledgeQAService:
                     "thinking_trace": "",
                     "tool_calls": [],
                     "citations": citations_payload,
+                    "graph_triples": bundle.graph_triples,
+                    "graph_summary": bundle.graph_summary,
                     "clarifications": [],
                     "retrieval_meta": bundle.retrieval_meta,
                 },
@@ -243,6 +250,8 @@ class KnowledgeQAService:
                 "thinking_trace": "",
                 "tool_calls": [],
                 "citations": citations_payload,
+                "graph_triples": bundle.graph_triples,
+                "graph_summary": bundle.graph_summary,
                 "clarifications": [],
                 "retrieval_meta": bundle.retrieval_meta,
             },

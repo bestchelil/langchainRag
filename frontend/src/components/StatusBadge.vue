@@ -19,6 +19,7 @@ const DEFAULT_META: Record<string, { label: string; kind: BadgeKind }> = {
   parsing: { label: "解析中", kind: "info" },
   chunked: { label: "已切分", kind: "info" },
   indexing: { label: "向量化中", kind: "info" },
+  building: { label: "图谱构建中", kind: "info" },
   deleting: { label: "删除中", kind: "warning" },
   pending: { label: "待处理", kind: "muted" },
   pending_review: { label: "待审核", kind: "warning" },

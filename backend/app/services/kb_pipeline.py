@@ -15,7 +15,11 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
-from backend.app.services.graph_rag import delete_source_graph, extract_source_graph
+from backend.app.services.graph_rag import (
+    delete_source_graph,
+    extract_source_graph,
+    rebuild_kb_graph,
+)
 from backend.app.services.ingestion.pipeline import parse_and_chunk_staged_source
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend, IsolatedMilvusError
 from backend.app.services.knowledge_embedding import (
@@ -366,18 +370,38 @@ def run_kb_source_pipeline(
             graph_stats: dict[str, int] | None = None
             has_llm = bool(str(getattr(settings, "deepseek_api_key", "") or "").strip())
             if _graph_enabled_for_kb(kb, settings) and has_llm:
-                model = create_model(temperature=0.1, max_tokens=2000, settings=settings)
-                cfg = (kb.retrieval_config or {}) if kb is not None else {}
-                etypes = (
-                    cfg.get("entity_types") if isinstance(cfg.get("entity_types"), list) else None
-                )
-                graph_stats = extract_source_graph(
-                    session,
-                    knowledge_base_id=knowledge_base_id,
-                    source_id=source_id,
-                    invoke_fn=lambda p: str(getattr(model.invoke([p]), "content", "")),
-                    entity_types=etypes,
-                )
+                source.graph_status = "building"
+                source.graph_error = None
+                session.flush()
+                try:
+                    model = create_model(temperature=0.1, max_tokens=2000, settings=settings)
+                    cfg = (kb.retrieval_config or {}) if kb is not None else {}
+                    etypes = (
+                        cfg.get("entity_types")
+                        if isinstance(cfg.get("entity_types"), list)
+                        else None
+                    )
+                    graph_stats = extract_source_graph(
+                        session,
+                        knowledge_base_id=knowledge_base_id,
+                        source_id=source_id,
+                        invoke_fn=lambda p: str(getattr(model.invoke([p]), "content", "")),
+                        entity_types=etypes,
+                    )
+                    source.graph_status = "ready"
+                    source.graph_error = None
+                except Exception as g_exc:
+                    # 图谱抽取失败与 RAG 向量状态解耦：保留向量就绪可检索，记录 graph_status=failed
+                    logger.warning(
+                        "Graph extraction failed for source=%s without blocking RAG: %s",
+                        source_id,
+                        g_exc,
+                    )
+                    source.graph_status = "failed"
+                    source.graph_error = _format_error_summary(g_exc)
+            else:
+                source.graph_status = "none"
+                source.graph_error = None
 
             source.status = "ready"
             source.failed_stage = None
@@ -389,6 +413,7 @@ def run_kb_source_pipeline(
                 "child_count": int(source.child_count or 0),
                 "indexed_count": int(source.indexed_chunk_count or 0),
                 "graph": graph_stats,
+                "graph_status": source.graph_status,
                 "status": source.status,
                 "parser_engine": source.parser_engine,
             }
@@ -481,3 +506,27 @@ def process_kb_source_task(
             mark_source_failed(session, source_id=source_id, stage="queue", exc=exc)
             session.commit()
             raise
+
+
+@shared_task(bind=True, max_retries=2)
+def rebuild_kb_graph_task(self: Any, knowledge_base_id: str) -> dict[str, Any]:
+    """Celery 异步任务：重建整个知识库的实体关系图谱与证据关联表。"""
+    settings = get_settings()
+    with get_session_factory()() as session:
+        kb = session.get(KnowledgeBase, knowledge_base_id)
+        if kb is None:
+            return {"knowledge_base_id": knowledge_base_id, "status": "missing"}
+        if not str(getattr(settings, "deepseek_api_key", "") or "").strip():
+            raise RuntimeError("LLM 未配置，无法执行异步图谱重建")
+        model = create_model(temperature=0.1, max_tokens=2000, settings=settings)
+        cfg = kb.retrieval_config or {}
+        raw_types = cfg.get("entity_types")
+        entity_types = raw_types if isinstance(raw_types, list) else None
+        stats = rebuild_kb_graph(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            invoke_fn=lambda p: str(getattr(model.invoke([p]), "content", "")),
+            entity_types=entity_types,
+        )
+        session.commit()
+        return {"knowledge_base_id": knowledge_base_id, **stats}

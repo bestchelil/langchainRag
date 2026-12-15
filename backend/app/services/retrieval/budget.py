@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -166,3 +167,72 @@ def build_context_text(blocks: Sequence[ContextBlock]) -> str:
         header = format_context_header(blk.filename, blk.sequence, blk.page)
         parts.append(f"{header}\n{blk.content}")
     return "\n".join(parts)
+
+
+def allocate_dual_track_budget(
+    *,
+    total_budget_chars: int,
+    has_graph: bool,
+    graph_budget_ratio: float = 0.22,
+) -> tuple[int, int]:
+    """按 75%-80% 原文父块 + 20%-25% 图谱摘要规则分配双轨字符预算。
+
+    当无图谱三元组时，将 100% 预算全部留给原文父块，避免浪费上下文窗口。
+    """
+    if total_budget_chars <= 0:
+        return 0, 0
+    if not has_graph:
+        return total_budget_chars, 0
+    clamped_ratio = max(0.20, min(0.25, float(graph_budget_ratio)))
+    graph_budget = max(1, min(total_budget_chars, int(round(total_budget_chars * clamped_ratio))))
+    text_budget = max(0, total_budget_chars - graph_budget)
+    return text_budget, graph_budget
+
+
+def build_graph_summary(
+    triples: Sequence[Mapping[str, Any]],
+    *,
+    max_chars: int,
+) -> tuple[str, list[dict[str, Any]], int]:
+    """按关系权重降序格式化知识图谱三元组摘要，严格控制在 max_chars 以内。"""
+    if max_chars <= 0 or not triples:
+        return "", [], 0
+
+    ordered = sorted(
+        triples,
+        key=lambda t: float(t.get("weight") or 0.0),
+        reverse=True,
+    )
+    seen: set[tuple[str, str, str]] = set()
+    lines: list[str] = []
+    selected: list[dict[str, Any]] = []
+    used = 0
+
+    for item in ordered:
+        src = str(item.get("source") or "").strip()
+        rel = str(item.get("relation") or "").strip()
+        dst = str(item.get("target") or "").strip()
+        if not src or not rel or not dst:
+            continue
+        key = (src, rel, dst)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        weight = float(item.get("weight") or 0.0)
+        line = f"- {src} —[{rel}]→ {dst} (权重 {weight:.1f})"
+        sep = 1 if lines else 0
+        if used + sep + len(line) > max_chars:
+            if not lines and max_chars >= 12:
+                clipped = line[:max_chars].strip()
+                if clipped:
+                    lines.append(clipped)
+                    selected.append(dict(item))
+                    used = len(clipped)
+            break
+        lines.append(line)
+        selected.append(dict(item))
+        used += sep + len(line)
+
+    summary = "\n".join(lines)
+    return summary, selected, len(summary)

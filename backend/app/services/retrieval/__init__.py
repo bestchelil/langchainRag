@@ -2,11 +2,14 @@
 
 from backend.app.services.retrieval.budget import (
     ParentGroup,
+    allocate_dual_track_budget,
     build_context_text,
+    build_graph_summary,
     expand_parents,
     format_context_header,
     merge_with_budget,
 )
+from backend.app.services.retrieval.graph_retriever import HybridGraphRetriever
 from backend.app.services.retrieval.models import (
     CitationItem,
     ContextBlock,
@@ -22,11 +25,14 @@ __all__ = [
     "ContextBlock",
     "EvidenceBundle",
     "EvidenceChunk",
+    "HybridGraphRetriever",
     "KnowledgeRetriever",
     "ParentGroup",
     "RetrievalMode",
     "RetrievalOptions",
+    "allocate_dual_track_budget",
     "build_context_text",
+    "build_graph_summary",
     "expand_parents",
     "format_context_header",
     "merge_with_budget",

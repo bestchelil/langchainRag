@@ -17,6 +17,7 @@ from backend.app.services.graph_rag import (
     graph_search,
     rebuild_kb_graph,
 )
+from backend.app.services.kb_pipeline import rebuild_kb_graph_task
 from backend.app.services.model_factory import create_model
 from backend.db.knowledge_models import KbRole, KnowledgeBase
 from backend.db.models import User
@@ -141,6 +142,7 @@ def search_graph_endpoint(
         "query": payload.query.strip(),
         "entities": res.entities,
         "relations": res.relations,
+        "triples": res.triples,
         "source_chunks": res.source_chunks,
         "meta": res.meta,
     }
@@ -166,6 +168,7 @@ def get_graph_endpoint(
 def rebuild_graph_endpoint(
     knowledge_base_id: str,
     payload: GraphRebuildRequest,
+    async_process: bool = Query(default=False),
     session: Session = Depends(get_db),
     _: User = Depends(require_kb_role(KbRole.owner, KbRole.editor)),
     settings: Settings = Depends(get_settings),
@@ -175,6 +178,16 @@ def rebuild_graph_endpoint(
         raise HTTPException(status_code=404, detail="知识库不存在")
     if not settings.deepseek_api_key.strip():
         raise HTTPException(status_code=503, detail="LLM 未配置")
+    if async_process:
+        try:
+            task = rebuild_kb_graph_task.delay(knowledge_base_id)
+        except Exception:
+            raise HTTPException(status_code=503, detail="异步任务队列不可用") from None
+        return {
+            "knowledge_base_id": knowledge_base_id,
+            "status": "queued",
+            "task_id": getattr(task, "id", None),
+        }
     model = create_model(temperature=0.1, max_tokens=2000, settings=settings)
     cfg = kb.retrieval_config or {}
     entity_types = cfg.get("entity_types") if isinstance(cfg.get("entity_types"), list) else None

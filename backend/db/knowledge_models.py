@@ -69,6 +69,9 @@ class KnowledgeSource(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
     failed_stage: Mapped[str | None] = mapped_column(String(24), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 图谱抽取状态与向量/文本入库状态解耦（none / pending / building / ready / failed）
+    graph_status: Mapped[str] = mapped_column(String(20), default="none", server_default="none")
+    graph_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     parent_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     child_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     indexed_chunk_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

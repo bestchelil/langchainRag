@@ -7,7 +7,8 @@ back to the legacy collection and never creates a collection implicitly.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
 
 from pymilvus import DataType, Function, FunctionType, MilvusClient
 
@@ -224,3 +225,79 @@ class IsolatedMilvusBackend:
             f"and generation != {int(keep_generation)}"
         )
         self._client.delete(collection_name=self.collection_name, filter=expr)
+
+    def iter_records(
+        self,
+        *,
+        knowledge_base_id: str | None = None,
+        batch_size: int = 200,
+    ) -> Iterator[dict[str, Any]]:
+        """只读分批扫描隔离集合内记录元数据，供对账脚本核验孤立/过期代数向量。"""
+        if not self._client.has_collection(self.collection_name):
+            return
+        step = max(1, min(int(batch_size), 1000))
+        kb_filter = (
+            f"knowledge_base_id == {self._escape(knowledge_base_id.strip())}"
+            if isinstance(knowledge_base_id, str) and knowledge_base_id.strip()
+            else ""
+        )
+        fields = [
+            "id",
+            "knowledge_base_id",
+            "embedding_model_id",
+            "generation",
+            "source_id",
+            "chunk_id",
+        ]
+
+        query_iter_fn = getattr(self._client, "query_iterator", None)
+        if callable(query_iter_fn):
+            iterator = query_iter_fn(
+                collection_name=self.collection_name,
+                filter=kb_filter,
+                batch_size=step,
+                output_fields=fields,
+            )
+            try:
+                while True:
+                    batch = iterator.next()  # type: ignore[attr-defined]
+                    if not batch:
+                        break
+                    for row in batch:
+                        yield dict(row)
+            finally:
+                close_fn = getattr(iterator, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            return
+
+        offset = 0
+        expr = kb_filter or 'id != ""'
+        while True:
+            rows = self._client.query(
+                collection_name=self.collection_name,
+                filter=expr,
+                output_fields=fields,
+                limit=step,
+                offset=offset,
+            )
+            if not rows:
+                break
+            for row in rows:
+                yield dict(row)
+            if len(rows) < step:
+                break
+            offset += len(rows)
+
+    def delete_by_ids(self, *, ids: Sequence[str], batch_size: int = 200) -> int:
+        """按主键集合分批安全删除孤立或过期向量，返回清理条数。"""
+        unique_ids = list(dict.fromkeys(str(item).strip() for item in ids if str(item).strip()))
+        if not unique_ids or not self._client.has_collection(self.collection_name):
+            return 0
+        step = max(1, min(int(batch_size), 1000))
+        deleted = 0
+        for idx in range(0, len(unique_ids), step):
+            batch = unique_ids[idx : idx + step]
+            self._client.delete(collection_name=self.collection_name, ids=batch)
+            deleted += len(batch)
+        return deleted
