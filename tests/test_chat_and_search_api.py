@@ -9,8 +9,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from backend.app.api import knowledge_bases as kb_api
-from backend.app.api.chat import get_chat_model_fn, get_qa_service
-from backend.app.services.qa import KnowledgeQAService
+from backend.app.api.chat import get_chat_model_fn, get_qa_service, get_tool_calling_llm
+from backend.app.core.ports import ToolAwareResponse, ToolCallRequest
+from backend.app.services.qa import CallableToolCallingLLMProvider, KnowledgeQAService
 from backend.app.services.retrieval import KnowledgeRetriever
 from backend.db.knowledge_models import KnowledgeBase, KnowledgeChunk, KnowledgeSource
 from backend.db.models import Role
@@ -288,26 +289,70 @@ def test_chat_sse_rag_citations_persistence_and_revoked_access(
     assert denied.status_code == 403
 
 
-def test_chat_react_mode_returns_controlled_notice_and_legacy_override_still_works(
+def test_chat_react_mode_executes_tool_calling_and_legacy_override_still_works(
     client: TestClient,
+    db_session: Session,
     user_factory,
 ) -> None:
     _, headers = user_factory("react_user", role=Role.uploader)
+    kb_id = client.post(
+        "/api/knowledge-bases", json={"name": "ReAct 测试库"}, headers=headers
+    ).json()["id"]
+    _seed_ready_doc(
+        db_session,
+        kb_id=kb_id,
+        filename="react_guide.md",
+        parent_text="完整父块：ReAct Agent 通过原生 Tool Calling 检索授权知识库。",
+        child_text="ReAct Agent 使用原生 Tool Calling。",
+        page=1,
+        store=_FakeHybridStore(),
+    )
+
     react_sess = client.post(
         "/api/chat/sessions",
-        json={"title": "ReAct 占位测试", "knowledge_base_ids": [], "agent_mode": "react"},
+        json={"title": "ReAct 闭环测试", "knowledge_base_ids": [kb_id], "agent_mode": "react"},
         headers=headers,
     ).json()["id"]
 
+    turn = {"i": 0}
+
+    def _scripted_react(messages, _tools):
+        turn["i"] += 1
+        if turn["i"] == 1:
+            return ToolAwareResponse(
+                reasoning_content="先检索知识库中的 Tool Calling 说明",
+                tool_calls=[
+                    ToolCallRequest(
+                        id="call_1",
+                        name="kb_hybrid_search",
+                        args={"query": "Tool Calling"},
+                    )
+                ],
+            )
+        assert any(m.get("role") == "tool" for m in messages)
+        return ToolAwareResponse(
+            content="ReAct Agent 使用原生 Tool Calling 检索知识库【react_guide.md · 第1页】。"
+        )
+
+    client.app.dependency_overrides[get_tool_calling_llm] = lambda: CallableToolCallingLLMProvider(  # type: ignore[attr-defined]
+        _scripted_react
+    )
     res = client.post(
         f"/api/chat/sessions/{react_sess}/messages",
-        json={"content": "运行工具"},
+        json={"content": "ReAct Agent 如何检索？"},
         headers=headers,
     )
     assert res.status_code == 200
     events = _parse_sse(res.text)
-    assert [n for n, _ in events] == ["error", "done"]
-    assert events[0][1]["code"] == "UNSUPPORTED_MODE"
+    event_names = [n for n, _ in events]
+    assert "thinking" in event_names
+    assert "tool_call" in event_names
+    assert "tool_result" in event_names
+    assert "citation" in event_names
+    assert "token" in event_names
+    assert event_names[-1] == "done"
+    assert events[-1][1]["status"] == "generated"
+    assert len(events[-1][1]["tool_calls"]) == 1
 
     # 确认旧测试覆写 get_chat_model_fn 方式依然完全可用
     rag_sess = client.post(

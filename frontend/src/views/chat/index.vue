@@ -11,7 +11,7 @@ import EmptyState from "@/components/EmptyState.vue";
 import InputField from "@/components/Input-field.vue";
 import { useKnowledgeStore } from "@/stores/knowledge";
 import { useMenuStore } from "@/stores/menu";
-import type { ChatCitation, ChatMessageItem } from "@/types/api";
+import type { ChatCitation, ChatMessageItem, GraphTriple } from "@/types/api";
 import { ApiError } from "@/utils/request";
 import BotMsg from "@/views/chat/components/botmsg.vue";
 import UserMsg from "@/views/chat/components/usermsg.vue";
@@ -35,6 +35,7 @@ let streamController: AbortController | null = null;
 
 const drawerOpen = ref(false);
 const activeCitations = ref<ChatCitation[]>([]);
+const activeGraphTriples = ref<GraphTriple[]>([]);
 
 const currentSession = computed(() =>
   menuStore.sessions.find((s) => s.id === chatId.value) ?? null,
@@ -48,7 +49,9 @@ const linkedKbNames = computed(() =>
     .filter(Boolean),
 );
 
-const latestRefCount = computed(() => activeCitations.value.length);
+const latestRefCount = computed(
+  () => activeCitations.value.length + activeGraphTriples.value.length,
+);
 
 function scrollToBottom() {
   void nextTick(() => {
@@ -60,6 +63,7 @@ function scrollToBottom() {
 
 function openReferencesFor(msg: ChatMessageItem) {
   activeCitations.value = msg.citations ?? [];
+  activeGraphTriples.value = msg.graph_triples ?? [];
   drawerOpen.value = true;
 }
 
@@ -72,6 +76,7 @@ async function runChatTurn(text: string) {
     thinking_trace: "",
     tool_calls: [],
     citations: [],
+    graph_triples: [],
   };
   messages.value.push(assistantMsg);
   const idx = messages.value.length - 1;
@@ -97,13 +102,20 @@ async function runChatTurn(text: string) {
         },
         onToolResult: (tr) => {
           const list = [...(messages.value[idx].tool_calls ?? [])];
-          const target = list.find((item) => item.step === tr.step && item.tool === tr.tool);
+          const target =
+            (tr.call_id ? list.find((item) => item.call_id === tr.call_id) : undefined) ??
+            list.find(
+              (item) => item.step === tr.step && item.tool === tr.tool && item.output === undefined,
+            );
           if (target) target.output = tr.output;
           messages.value[idx].tool_calls = list;
         },
         onCitation: (cit) => {
-          messages.value[idx].citations = [...(messages.value[idx].citations ?? []), cit];
-          activeCitations.value = messages.value[idx].citations ?? [];
+          const current = messages.value[idx].citations ?? [];
+          if (!current.some((item) => item.chunk_id === cit.chunk_id)) {
+            messages.value[idx].citations = [...current, cit];
+            activeCitations.value = messages.value[idx].citations ?? [];
+          }
         },
         onClarification: (payload) => {
           messages.value[idx].clarifications = payload.options;
@@ -122,10 +134,12 @@ async function runChatTurn(text: string) {
           messages.value[idx].thinking_trace = done.thinking_trace || null;
           messages.value[idx].tool_calls = done.tool_calls;
           messages.value[idx].citations = done.citations;
+          messages.value[idx].graph_triples = done.graph_triples ?? [];
           if (done.clarifications?.length) {
             messages.value[idx].clarifications = done.clarifications;
           }
           activeCitations.value = done.citations;
+          activeGraphTriples.value = done.graph_triples ?? [];
           scrollToBottom();
         },
       },
@@ -169,6 +183,7 @@ async function hydrateSession() {
   streamController?.abort();
   errorText.value = "";
   activeCitations.value = [];
+  activeGraphTriples.value = [];
   drawerOpen.value = false;
 
   const first = menuStore.consumeFirstSession();
@@ -186,8 +201,9 @@ async function hydrateSession() {
   try {
     messages.value = await listChatMessages(chatId.value);
     const lastBot = [...messages.value].reverse().find((m) => m.role === "assistant");
-    if (lastBot?.citations?.length) {
-      activeCitations.value = lastBot.citations;
+    if (lastBot?.citations?.length || lastBot?.graph_triples?.length) {
+      activeCitations.value = lastBot.citations ?? [];
+      activeGraphTriples.value = lastBot.graph_triples ?? [];
     }
     scrollToBottom();
   } catch (err) {
@@ -228,7 +244,11 @@ onBeforeUnmount(() => {
               v-if="messages.length === 0 && !streaming && !errorText"
               icon="chat"
               title="开始知识库问答"
-              description="支持多知识库 RAG + Graph 融合检索与流式引用溯源"
+              :description="
+                mode === 'react'
+                  ? '支持原生 Tool Calling 多步推理、知识图谱探索与相邻切片溯源'
+                  : '支持多知识库 RAG + Graph 融合检索与流式引用溯源'
+              "
             />
 
             <div v-for="(msg, i) in messages" :key="msg.id || i" class="msg-item">
@@ -267,6 +287,7 @@ onBeforeUnmount(() => {
     <ChatReferencesDrawer
       :visible="drawerOpen"
       :citations="activeCitations"
+      :graph-triples="activeGraphTriples"
       :ask-result="null"
       @close="drawerOpen = false"
     />

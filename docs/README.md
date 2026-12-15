@@ -14,8 +14,9 @@
 | **Phase 1** | **独立文档解析组件（`docparser`）抽离与封装** | ✅ 已完成（已清理全部 5 个旧解析过渡文件） | [01-Phase1-独立文档解析组件docparser设计.md](./02-模块开发设计/01-Phase1-独立文档解析组件docparser设计.md) |
 | **Phase 2** | **多知识库管理与异步增量入库流水线** | ✅ 后端已实现并验证（前端 UI 已同步，构建待补跑） | [02-Phase2-多知识库管理与异步增量入库流水线设计.md](./02-模块开发设计/02-Phase2-多知识库管理与异步增量入库流水线设计.md) |
 | **Phase 3** | **混合检索、Rerank 与 RAG 问答闭环（含流式对话）** | ✅ 已完成并验证（47 项单测 / `ruff` / `pyrefly` / `vue-tsc` 全通过；`vite build` 打包耗时待单独排查） | [03-Phase3-混合检索Rerank与RAG问答设计.md](./02-模块开发设计/03-Phase3-混合检索Rerank与RAG问答设计.md) |
-| Phase 4 | GraphRAG 构建与 RAG + Graph 融合检索 | ⏳ 待开始 | — |
-| Phase 5 | 集成验收、数据对账与后续扩展预留验证 | ⏳ 待开始 | — |
+| **Phase 4** | **GraphRAG 构建与 RAG + Graph 融合检索** | ✅ 已完成并验证（55 项单测 / `ruff` / `pyrefly` / `vue-tsc` 全通过） | [04-Phase4-GraphRAG构建与融合检索设计.md](./02-模块开发设计/04-Phase4-GraphRAG构建与融合检索设计.md) |
+| **Phase 5** | **系统级验收、对账运维、部署冒烟与扩展预留验证** | ✅ 已完成并验证（67 项单测 / 82.79% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)、[06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md) |
+| **二期 Ext-1** | **ReAct 原生 Tool Calling Agent 接入** | ✅ 已完成并验证（72 项单测 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md) |
 
 ---
 
@@ -42,3 +43,7 @@
 - [01-Phase1-独立文档解析组件docparser设计.md](./02-模块开发设计/01-Phase1-独立文档解析组件docparser设计.md)
 - [02-Phase2-多知识库管理与异步增量入库流水线设计.md](./02-模块开发设计/02-Phase2-多知识库管理与异步增量入库流水线设计.md)
 - [03-Phase3-混合检索Rerank与RAG问答设计.md](./02-模块开发设计/03-Phase3-混合检索Rerank与RAG问答设计.md)
+- [04-Phase4-GraphRAG构建与融合检索设计.md](./02-模块开发设计/04-Phase4-GraphRAG构建与融合检索设计.md)
+- [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)
+- [06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md)
+- [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md)

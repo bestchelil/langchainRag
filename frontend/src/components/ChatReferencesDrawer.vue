@@ -2,14 +2,23 @@
 import { computed } from "vue";
 import EmptyState from "@/components/EmptyState.vue";
 import SourceLocation from "@/components/SourceLocation.vue";
-import type { AskResponse, ChatCitation } from "@/types/api";
+import type { AskResponse, ChatCitation, GraphTriple } from "@/types/api";
 import { relationExpansion } from "@/utils/sourceMetadata";
 
 const props = defineProps<{
   visible: boolean;
   citations?: ChatCitation[];
+  graphTriples?: GraphTriple[];
   askResult?: AskResponse | null;
 }>();
+
+const CHANNEL_LABEL: Record<string, string> = {
+  dense: "向量",
+  sparse: "BM25",
+  graph: "图谱",
+  literal: "字面",
+  neighbor: "邻接",
+};
 
 const emit = defineEmits<{ close: [] }>();
 
@@ -83,9 +92,24 @@ const parentBlocks = computed(() => {
         </div>
       </template>
 
-      <!-- RAG / Agent 检索引用 Citations -->
-      <template v-else-if="citations && citations.length">
-        <div class="ref-section">
+      <!-- RAG / Agent 检索引用 Citations + GraphRAG 三元组双溯源 -->
+      <template v-else-if="(citations && citations.length) || (graphTriples && graphTriples.length)">
+        <div v-if="graphTriples && graphTriples.length" class="ref-section">
+          <h4>知识图谱关联三元组 ({{ graphTriples.length }})</h4>
+          <div v-for="(t, i) in graphTriples" :key="t.id || i" class="ref-card graph-triple-card">
+            <div class="triple-row">
+              <span class="triple-node">{{ t.source }}</span>
+              <span class="triple-rel">—[{{ t.relation }}]→</span>
+              <span class="triple-node">{{ t.target }}</span>
+            </div>
+            <div v-if="t.weight != null" class="score-line">
+              <span>权重 {{ Number(t.weight).toFixed(2) }}</span>
+              <span v-if="t.source_chunk_ids?.length">关联切片 {{ t.source_chunk_ids.length }} 条</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="citations && citations.length" class="ref-section">
           <h4>检索引用出处 ({{ citations.length }})</h4>
           <div v-for="(c, i) in citations" :key="i" class="ref-card">
             <div class="ref-card-head">
@@ -94,14 +118,26 @@ const parentBlocks = computed(() => {
               </strong>
               <t-tag v-if="c.page" size="small" theme="primary" variant="light">第 {{ c.page }} 页</t-tag>
             </div>
+            <div v-if="c.retrieval_channels?.length" class="channel-tags">
+              <t-tag
+                v-for="ch in c.retrieval_channels"
+                :key="ch"
+                size="small"
+                :theme="ch === 'graph' ? 'success' : 'default'"
+                variant="light"
+              >
+                {{ CHANNEL_LABEL[ch] || ch }}
+              </t-tag>
+            </div>
             <div
-              v-if="c.score != null || c.rrf_score != null || c.dense_score != null || c.sparse_score != null"
+              v-if="c.score != null || c.rrf_score != null || c.dense_score != null || c.sparse_score != null || c.graph_score != null"
               class="score-line"
             >
               <span v-if="c.score != null">综合 {{ c.score.toFixed(3) }}</span>
               <span v-if="c.rrf_score != null">RRF {{ c.rrf_score.toFixed(4) }}</span>
               <span v-if="c.dense_score != null">向量 {{ c.dense_score.toFixed(3) }}</span>
               <span v-if="c.sparse_score != null">BM25 {{ c.sparse_score.toFixed(2) }}</span>
+              <span v-if="c.graph_score != null">图谱 {{ c.graph_score.toFixed(3) }}</span>
             </div>
             <p v-if="c.content">{{ c.content }}</p>
             <details v-if="c.parent_content && c.parent_content !== c.content" class="parent-box">
@@ -195,5 +231,29 @@ const parentBlocks = computed(() => {
     color: var(--td-brand-color);
     font-weight: 500;
   }
+}
+.channel-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.graph-triple-card {
+  border-left: 3px solid var(--td-brand-color);
+}
+.triple-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.triple-node {
+  font-weight: 600;
+  color: var(--td-text-color-primary);
+}
+.triple-rel {
+  font-size: 12px;
+  color: var(--td-brand-color);
 }
 </style>

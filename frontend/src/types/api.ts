@@ -162,6 +162,8 @@ export interface KnowledgeSourceItem {
   status?: string;
   failed_stage?: string | null;
   error_message?: string | null;
+  graph_status?: string | null;
+  graph_error?: string | null;
   parent_count?: number;
   child_count?: number;
   indexed_chunk_count?: number;
@@ -313,6 +315,8 @@ export interface GraphEntityNode {
   name: string;
   entity_type: string;
   description: string;
+  degree?: number;
+  source_chunk_count?: number;
   source_chunk_ids?: string[];
 }
 
@@ -325,12 +329,29 @@ export interface GraphRelationEdge {
   relation_type: string;
   weight: number;
   source_chunk_id?: string | null;
+  source_chunk_ids?: string[];
+}
+
+export interface GraphTriple {
+  id?: string;
+  knowledge_base_id?: string;
+  source: string;
+  relation: string;
+  target: string;
+  weight?: number;
+  source_entity_id?: string;
+  target_entity_id?: string;
+  source_chunk_ids?: string[];
 }
 
 export interface GraphOverviewResponse {
+  knowledge_base_id?: string;
   entities: GraphEntityNode[];
   relations: GraphRelationEdge[];
-  stats?: Record<string, number>;
+  stats?: {
+    total_entities: number;
+    total_relations: number;
+  };
 }
 
 export interface GraphSearchResponse {
@@ -338,7 +359,15 @@ export interface GraphSearchResponse {
   query: string;
   entities: GraphEntityNode[];
   relations: GraphRelationEdge[];
-  source_chunks: Array<{ chunk_id: string; filename?: string; content: string }>;
+  triples?: GraphTriple[];
+  source_chunks: Array<{
+    chunk_id: string;
+    source_id?: string;
+    filename?: string;
+    page?: number | null;
+    sequence?: number;
+    content: string;
+  }>;
   meta: Record<string, unknown>;
 }
 
@@ -396,11 +425,14 @@ export interface ChatCitation {
   sparse_score?: number | null;
   rrf_score?: number | null;
   rerank_score?: number | null;
+  graph_score?: number | null;
+  retrieval_channels?: string[];
   locators?: unknown[];
 }
 
 export interface ChatToolCall {
   step: number;
+  call_id?: string;
   tool: string;
   args: Record<string, unknown>;
   output?: Record<string, unknown>;
@@ -414,6 +446,7 @@ export interface ChatMessageItem {
   thinking_trace?: string | null;
   tool_calls?: ChatToolCall[];
   citations?: ChatCitation[];
+  graph_triples?: GraphTriple[];
   clarifications?: string[];
   created_at?: string | null;
   /** 仅前端用于展示旧 /api/ask 检索直答的完整上下文 */

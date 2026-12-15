@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     web_search_enabled: bool = False
     web_search_provider: str = "duckduckgo"
     web_search_api_key: str = ""
+    web_search_allowed_domains: list[str] = []
+    web_search_timeout_sec: int = 8
+    web_search_max_calls_per_turn: int = 3
     sandbox_enabled: bool = False
     sandbox_docker_image: str = "python:3.11-slim"
     sandbox_timeout_sec: int = 15

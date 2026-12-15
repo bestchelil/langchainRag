@@ -1,4 +1,4 @@
-"""多轮知识库 RAG SSE 对话接口（Phase 3：接入混合检索、Rerank 与澄清门控）。"""
+"""多轮知识库 RAG / ReAct Agent SSE 对话接口。"""
 
 from __future__ import annotations
 
@@ -14,8 +14,10 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
-from backend.app.core.ports import LLMProvider
+from backend.app.core.ports import LLMProvider, ToolCallingLLMProvider
 from backend.app.security import get_current_user
+from backend.app.services.agent import ReActAgentRunner, build_agent_tools
+from backend.app.services.graph_rag import MySQLGraphStore, extract_query_entities
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend
 from backend.app.services.knowledge_embedding import OpenAICompatibleEmbeddings
 from backend.app.services.model_factory import create_model
@@ -28,7 +30,10 @@ from backend.app.services.retrieval import (
     CitationItem,
     EvidenceBundle,
     EvidenceChunk,
+    HybridGraphRetriever,
     KnowledgeRetriever,
+    allocate_dual_track_budget,
+    build_graph_summary,
     expand_parents,
     merge_with_budget,
 )
@@ -118,8 +123,9 @@ def _fallback_literal_bundle(
     query: str,
     knowledge_base_ids: Sequence[str],
     budget_chars: int = 4000,
+    settings: Settings | None = None,
 ) -> EvidenceBundle:
-    """当环境未配置向量库/Embedding 时，提供带父块展开的 SQL 字面检索兜底。"""
+    """当环境未配置向量库/Embedding 时，提供带父块展开与可选 Graph 协同的 SQL 检索兜底。"""
     term = query.strip()
     kb_ids = [kid for kid in knowledge_base_ids if kid and kid.strip()]
     if not term or not kb_ids:
@@ -143,6 +149,7 @@ def _fallback_literal_bundle(
         .limit(5)
     ).all()
 
+    seen_cids = {c.id for c, _ in rows}
     evidence_chunks = [
         EvidenceChunk(
             chunk_id=chunk.id,
@@ -158,12 +165,83 @@ def _fallback_literal_bundle(
             locators=list(chunk.locators) if isinstance(chunk.locators, list) else [],
             score=1.0,
             rank=idx,
+            retrieval_channels=["literal"],
         )
         for idx, (chunk, source) in enumerate(rows, start=1)
     ]
+
+    # 若 KB 开启图谱，即使未配向量库也可附带 Graph k-hop 三元组与证据切片
+    all_triples: list[dict[str, Any]] = []
+    default_g = bool(getattr(settings, "kb_default_graph_enabled", False)) if settings else False
+    kbs = list(session.scalars(select(KnowledgeBase).where(KnowledgeBase.id.in_(kb_ids))).all())
+    graph_kbs = [
+        kb
+        for kb in kbs
+        if bool((kb.retrieval_config or {}).get("graph_enabled", default_g))
+    ]
+    if graph_kbs:
+        gstore = MySQLGraphStore(session)
+        terms = extract_query_entities(term)
+        extra_cids: list[str] = []
+        for kb in graph_kbs:
+            hops = int((kb.retrieval_config or {}).get("graph_hops", 2) or 2)
+            sub = gstore.search_subgraph(
+                knowledge_base_id=kb.id,
+                query_terms=terms,
+                hops=max(1, min(3, hops)),
+                limit=20,
+                max_relations=50,
+                max_source_chunks=10,
+            )
+            all_triples.extend(list(sub.get("triples") or []))
+            for cid in sub.get("chunk_ids") or []:
+                if cid not in seen_cids:
+                    seen_cids.add(cid)
+                    extra_cids.append(cid)
+        if extra_cids:
+            extra_rows = session.execute(
+                select(KnowledgeChunk, KnowledgeSource)
+                .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+                .where(
+                    KnowledgeChunk.id.in_(extra_cids),
+                    KnowledgeSource.knowledge_base_id.in_(kb_ids),
+                    KnowledgeSource.status == "ready",
+                    or_(KnowledgeChunk.chunk_role.is_(None), KnowledgeChunk.chunk_role != "parent"),
+                )
+            ).all()
+            for chunk, source in extra_rows:
+                evidence_chunks.append(
+                    EvidenceChunk(
+                        chunk_id=chunk.id,
+                        source_id=source.id,
+                        knowledge_base_id=source.knowledge_base_id,
+                        filename=source.filename,
+                        sequence=chunk.sequence,
+                        parent_id=chunk.parent_id,
+                        parent_sequence=None,
+                        content=chunk.content,
+                        page=chunk.page,
+                        block_type=chunk.block_type,
+                        locators=list(chunk.locators) if isinstance(chunk.locators, list) else [],
+                        score=0.5,
+                        rank=len(evidence_chunks) + 1,
+                        retrieval_channels=["graph"],
+                        graph_score=0.5,
+                    )
+                )
+
+    _, graph_quota = allocate_dual_track_budget(
+        total_budget_chars=budget_chars,
+        has_graph=bool(all_triples),
+    )
+    graph_summary, selected_triples, graph_used_chars = build_graph_summary(
+        all_triples, max_chars=graph_quota
+    )
+    effective_text_budget = max(0, budget_chars - graph_used_chars)
+
     parent_groups = expand_parents(session, evidence_chunks)
     context_blocks, context_chars = merge_with_budget(
-        parent_groups, budget_chars=budget_chars
+        parent_groups, budget_chars=effective_text_budget
     )
     parent_by_id = {g.block.parent_id: g.block.content for g in parent_groups if g.block.parent_id}
     citations = [
@@ -179,6 +257,8 @@ def _fallback_literal_bundle(
             parent_content=parent_by_id.get(ev.parent_id) if ev.parent_id else None,
             score=ev.score,
             locators=ev.locators,
+            retrieval_channels=ev.retrieval_channels,
+            graph_score=ev.graph_score,
         )
         for idx, ev in enumerate(evidence_chunks, start=1)
     ]
@@ -190,8 +270,86 @@ def _fallback_literal_bundle(
         citations=citations,
         context_chars=context_chars,
         budget_chars=budget_chars,
-        retrieval_meta={"mode": "literal_fallback", "hit_count": len(evidence_chunks)},
+        graph_triples=selected_triples,
+        graph_summary=graph_summary,
+        retrieval_meta={
+            "mode": "literal_fallback",
+            "hit_count": len(evidence_chunks),
+            "graph_triple_count": len(selected_triples),
+        },
     )
+
+
+def _build_chat_retriever(
+    session: Session,
+    settings: Settings,
+) -> KnowledgeRetriever | None:
+    if not _vector_search_configured(settings):
+        return None
+    embeddings = OpenAICompatibleEmbeddings(
+        base_url=settings.embedding_base_url,
+        api_key=settings.embedding_api_key,
+        model=settings.embedding_model,
+    )
+    backend = IsolatedMilvusBackend(
+        uri=settings.isolated_milvus_uri,
+        collection_name=settings.isolated_milvus_collection,
+        dimension=settings.embedding_dim,
+    )
+    return HybridGraphRetriever(
+        session=session,
+        embeddings=embeddings,
+        vector_store=backend,
+        graph_store=MySQLGraphStore(session),
+        settings=settings,
+    )
+
+
+def get_tool_calling_llm(
+    settings: Settings = Depends(get_settings),
+) -> ToolCallingLLMProvider:
+    """构造支持原生 Tool Calling 的默认大模型适配器，供依赖覆写替换。"""
+    return LangChainLLMProvider(create_model(settings=settings))
+
+
+def get_agent_runner_factory(
+    request: Request,
+    session: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> Callable[[Sequence[str]], ReActAgentRunner]:
+    """按请求已鉴权的 KB 列表按需构建绑定限权工具的 ReActAgentRunner。"""
+
+    def _build(authorized_kb_ids: Sequence[str]) -> ReActAgentRunner:
+        override_llm = request.app.dependency_overrides.get(get_tool_calling_llm)
+        llm: ToolCallingLLMProvider = (
+            override_llm()
+            if override_llm is not None
+            else get_tool_calling_llm(settings=settings)
+        )
+        retriever = _build_chat_retriever(session, settings)
+        graph_store = MySQLGraphStore(session)
+        tools = build_agent_tools(
+            session=session,
+            authorized_kb_ids=authorized_kb_ids,
+            settings=settings,
+            retriever=retriever,
+            graph_store=graph_store,
+            fallback_retrieve=lambda q, kb_ids: _fallback_literal_bundle(
+                session,
+                query=q,
+                knowledge_base_ids=kb_ids,
+                budget_chars=int(getattr(settings, "retrieval_budget_chars", 4000)),
+                settings=settings,
+            ),
+        )
+        return ReActAgentRunner(
+            llm=llm,
+            tools=tools,
+            authorized_kb_ids=authorized_kb_ids,
+            settings=settings,
+        )
+
+    return _build
 
 
 def get_qa_service(
@@ -199,7 +357,7 @@ def get_qa_service(
     session: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> KnowledgeQAService:
-    """装配 Phase 3 KnowledgeQAService，并兼容测试对 get_chat_model_fn 的覆盖。"""
+    """装配 Phase 4 HybridGraphRetriever 与 KnowledgeQAService，并兼容测试覆盖。"""
     override_fn = request.app.dependency_overrides.get(get_chat_model_fn)
     llm: LLMProvider
     if override_fn is not None:
@@ -207,24 +365,7 @@ def get_qa_service(
     else:
         llm = LangChainLLMProvider(create_model(settings=settings))
 
-    retriever: KnowledgeRetriever | None = None
-    if _vector_search_configured(settings):
-        embeddings = OpenAICompatibleEmbeddings(
-            base_url=settings.embedding_base_url,
-            api_key=settings.embedding_api_key,
-            model=settings.embedding_model,
-        )
-        backend = IsolatedMilvusBackend(
-            uri=settings.isolated_milvus_uri,
-            collection_name=settings.isolated_milvus_collection,
-            dimension=settings.embedding_dim,
-        )
-        retriever = KnowledgeRetriever(
-            session=session,
-            embeddings=embeddings,
-            vector_store=backend,
-            settings=settings,
-        )
+    retriever = _build_chat_retriever(session, settings)
 
     return KnowledgeQAService(
         llm=llm,
@@ -234,6 +375,7 @@ def get_qa_service(
             query=q,
             knowledge_base_ids=kb_ids,
             budget_chars=int(getattr(settings, "retrieval_budget_chars", 4000)),
+            settings=settings,
         ),
         settings=settings,
     )
@@ -357,6 +499,7 @@ def list_messages(
             "thinking_trace": m.thinking_trace,
             "tool_calls": m.tool_calls,
             "citations": m.citations,
+            "graph_triples": list(m.graph_triples or []),
             "created_at": m.created_at.isoformat() if m.created_at else None,
         }
         for m in rows
@@ -385,6 +528,9 @@ def send_message_sse(
     session: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     qa_service: KnowledgeQAService = Depends(get_qa_service),
+    agent_runner_factory: Callable[[Sequence[str]], ReActAgentRunner] = Depends(
+        get_agent_runner_factory
+    ),
 ):
     chat_sess = session.get(ChatSession, session_id)
     if chat_sess is None or chat_sess.user_id != current_user.id:
@@ -414,46 +560,22 @@ def send_message_sse(
     gate_override = _resolve_gate_override(session, kb_ids)
 
     def event_stream() -> Iterator[str]:
-        if agent_mode != "rag":
-            notice = (
-                "当前阶段已闭环 RAG 混合检索模式，ReAct Agent 模式将在后续阶段接入；"
-                "请新建 RAG 对话使用。"
+        if agent_mode == "react":
+            runner = agent_runner_factory(kb_ids)
+            event_iter = runner.stream_answer(
+                query=user_msg.content,
+                history=history,
             )
-            yield _format_sse(
-                "error",
-                {"code": "UNSUPPORTED_MODE", "message": notice},
+        else:
+            event_iter = qa_service.stream_answer(
+                query=user_msg.content,
+                knowledge_base_ids=kb_ids,
+                history=history,
+                gate_enabled=gate_override,
             )
-            assistant_msg = ChatMessage(
-                session_id=session_id,
-                role="assistant",
-                content=notice,
-                thinking_trace=None,
-                tool_calls=[],
-                citations=[],
-            )
-            session.add(assistant_msg)
-            session.commit()
-            yield _format_sse(
-                "done",
-                {
-                    "answer": notice,
-                    "status": "unsupported_mode",
-                    "error_code": "UNSUPPORTED_MODE",
-                    "thinking_trace": "",
-                    "tool_calls": [],
-                    "citations": [],
-                    "clarifications": [],
-                },
-            )
-            return
 
         final_done: dict[str, Any] | None = None
-        for ev in qa_service.stream_answer(
-            query=user_msg.content,
-            knowledge_base_ids=kb_ids,
-            history=history,
-            gate_enabled=gate_override,
-        ):
+        for ev in event_iter:
             ev_name = str(ev["event"])
             ev_data = dict(ev["data"])
             if ev_name == "done":
@@ -468,6 +590,7 @@ def send_message_sse(
                 thinking_trace=final_done.get("thinking_trace") or None,
                 tool_calls=list(final_done.get("tool_calls") or []),
                 citations=list(final_done.get("citations") or []),
+                graph_triples=list(final_done.get("graph_triples") or []),
             )
             session.add(assistant_msg)
             session.commit()

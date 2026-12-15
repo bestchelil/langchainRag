@@ -37,8 +37,18 @@ function onKeydown(e: KeyboardEvent) {
 <template>
   <div class="wk-composer">
     <div class="wk-composer-controls">
-      <t-tag size="small" variant="light" theme="primary">
-        RAG + Graph 融合问答
+      <t-radio-group
+        v-if="allowModeSwitch"
+        :value="mode"
+        size="small"
+        variant="default-filled"
+        @change="(v: unknown) => emit('update:mode', v === 'react' ? 'react' : 'rag')"
+      >
+        <t-radio-button value="rag">RAG + Graph</t-radio-button>
+        <t-radio-button value="react">ReAct Agent</t-radio-button>
+      </t-radio-group>
+      <t-tag v-else size="small" variant="light" theme="primary">
+        {{ mode === "react" ? "ReAct Agent 推理模式" : "RAG + Graph 融合问答" }}
       </t-tag>
 
       <t-select

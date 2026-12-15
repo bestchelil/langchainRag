@@ -27,6 +27,7 @@ defineProps<{
         <summary class="tool-step-head">
           <t-icon name="tools" size="13px" />
           <span>Step {{ tc.step }} · {{ tc.tool }}</span>
+          <span v-if="!tc.output && streaming" class="tool-pending">执行中…</span>
         </summary>
         <div class="tool-step-body">
           <div class="tool-label">Args</div>
@@ -109,6 +110,11 @@ defineProps<{
   font-size: 12px;
   font-weight: 500;
   color: var(--td-text-color-secondary);
+}
+.tool-pending {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--td-brand-color);
 }
 .tool-step-body {
   margin-top: 6px;

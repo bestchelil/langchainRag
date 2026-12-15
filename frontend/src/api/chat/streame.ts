@@ -1,11 +1,16 @@
 import { fetchEventSource } from "@microsoft/fetch-event-source";
 import { getStoredToken, setStoredToken } from "@/utils/request";
-import type { ChatCitation, ChatToolCall } from "@/types/api";
+import type { ChatCitation, ChatToolCall, GraphTriple } from "@/types/api";
 
 export interface StreamCallbacks {
   onThinking?: (delta: string, step?: number) => void;
   onToolCall?: (payload: ChatToolCall) => void;
-  onToolResult?: (payload: { step: number; tool: string; output: Record<string, unknown> }) => void;
+  onToolResult?: (payload: {
+    step: number;
+    call_id?: string;
+    tool: string;
+    output: Record<string, unknown>;
+  }) => void;
   onCitation?: (citation: ChatCitation) => void;
   onClarification?: (payload: { reason?: string; source?: string; options: string[] }) => void;
   onToken?: (delta: string) => void;
@@ -15,6 +20,8 @@ export interface StreamCallbacks {
     thinking_trace: string;
     tool_calls: ChatToolCall[];
     citations: ChatCitation[];
+    graph_triples?: GraphTriple[];
+    graph_summary?: string;
     clarifications?: string[];
     retrieval_meta?: Record<string, unknown>;
   }) => void;
@@ -71,7 +78,12 @@ export async function streamChatMessage(
         callbacks.onToolCall?.(parsed as unknown as ChatToolCall);
       } else if (ev.event === "tool_result") {
         callbacks.onToolResult?.(
-          parsed as unknown as { step: number; tool: string; output: Record<string, unknown> },
+          parsed as unknown as {
+            step: number;
+            call_id?: string;
+            tool: string;
+            output: Record<string, unknown>;
+          },
         );
       } else if (ev.event === "citation") {
         callbacks.onCitation?.(parsed as unknown as ChatCitation);
@@ -95,6 +107,8 @@ export async function streamChatMessage(
             thinking_trace: string;
             tool_calls: ChatToolCall[];
             citations: ChatCitation[];
+            graph_triples?: GraphTriple[];
+            graph_summary?: string;
             clarifications?: string[];
             retrieval_meta?: Record<string, unknown>;
           },

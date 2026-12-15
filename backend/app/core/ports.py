@@ -8,6 +8,7 @@ Python Protocol，使上层检索与问答编排彻底解耦具体 SDK（Milvus/
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
@@ -69,3 +70,86 @@ class LLMProvider(Protocol):
     def generate(self, messages: Sequence[Mapping[str, str]]) -> str: ...
 
     def stream(self, messages: Sequence[Mapping[str, str]]) -> Iterator[str]: ...
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """框架无关的工具 Schema 描述。"""
+
+    name: str
+    description: str
+    parameters_schema: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCallRequest:
+    """大模型原生返回的结构化工具调用请求。"""
+
+    id: str
+    name: str
+    args: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ToolAwareResponse:
+    """支持原生 Tool Calling 与推理链提取的统一模型响应。"""
+
+    content: str = ""
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    reasoning_content: str = ""
+    invalid_tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+class ToolCallingLLMProvider(Protocol):
+    """支持原生 Function/Tool Calling 的大模型协议。"""
+
+    def invoke_with_tools(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[ToolDefinition],
+        *,
+        tool_choice: str | None = None,
+    ) -> ToolAwareResponse: ...
+
+
+class GraphStore(Protocol):
+    """知识图谱存储与子图检索协议（支持 MySQL 邻接表或未来独立图数据库）。"""
+
+    def save_chunk_graph(
+        self,
+        *,
+        knowledge_base_id: str,
+        source_id: str,
+        chunk_id: str,
+        entities: Sequence[Mapping[str, Any]],
+        relations: Sequence[Mapping[str, Any]],
+    ) -> dict[str, int]: ...
+
+    def delete_source_graph(
+        self,
+        *,
+        knowledge_base_id: str,
+        source_id: str,
+    ) -> dict[str, int]: ...
+
+    def clear_kb_graph(self, *, knowledge_base_id: str) -> None: ...
+
+    def search_subgraph(
+        self,
+        *,
+        knowledge_base_id: str,
+        query_terms: Sequence[str],
+        hops: int = 2,
+        limit: int = 20,
+        max_relations: int = 50,
+        max_source_chunks: int = 20,
+    ) -> dict[str, Any]: ...
+
+    def get_overview(
+        self,
+        *,
+        knowledge_base_id: str,
+        query: str | None = None,
+        limit: int = 80,
+        max_relations: int = 200,
+    ) -> dict[str, Any]: ...

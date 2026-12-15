@@ -92,6 +92,7 @@ onMounted(async () => {
         v-model:selectedKbIds="selectedKbIds"
         :kbs="kbStore.bases"
         :loading="creating"
+        :allow-mode-switch="true"
         @submit="startChat"
       />
 
