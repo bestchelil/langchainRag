@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { MessagePlugin } from "tdesign-vue-next";
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 
 import {
   createConnector,
@@ -34,10 +34,10 @@ const deleting = ref(false);
 
 const formEnabled = ref(true);
 
-const formState = reactive({
-  connector_type: "local_dir" as "local_dir" | "web_crawl",
+const formState = ref({
+  connector_type: "local_dir" as "local_dir" | "web_crawl" | "s3" | "notion",
   name: "",
-  enabled: true,
+  cron_expr: "",
   local_path: "",
   local_extensions: ".txt, .md, .pdf, .docx, .html",
   local_recursive: true,
@@ -50,6 +50,21 @@ const formState = reactive({
   web_bearer_token: "",
   clear_bearer_token: false,
   existing_masked_token: "",
+  s3_bucket: "",
+  s3_prefix: "",
+  s3_region: "us-east-1",
+  s3_endpoint_url: "",
+  s3_access_key_id: "",
+  s3_secret_access_key: "",
+  s3_masked_ak: "",
+  s3_masked_sk: "",
+  s3_clear_secrets: false,
+  notion_database_ids: "",
+  notion_page_ids: "",
+  notion_max_pages: 100,
+  notion_token: "",
+  notion_masked_token: "",
+  notion_clear_token: false,
 });
 
 const isEditing = computed(() => Boolean(editingId.value));
@@ -84,116 +99,218 @@ async function loadConnectors() {
 
 function openCreate() {
   editingId.value = null;
-  formState.connector_type = "local_dir";
-  formState.name = "";
+  formState.value.connector_type = "local_dir";
+  formState.value.name = "";
+  formState.value.cron_expr = "";
   formEnabled.value = true;
-  formState.local_path = "";
-  formState.local_extensions = ".txt, .md, .pdf, .docx, .html";
-  formState.local_recursive = true;
-  formState.local_max_files = 200;
-  formState.web_urls = "";
-  formState.web_allowed_domains = "";
-  formState.web_max_pages = 20;
-  formState.web_max_depth = 1;
-  formState.web_timeout_sec = 10;
-  formState.web_bearer_token = "";
-  formState.clear_bearer_token = false;
-  formState.existing_masked_token = "";
+  formState.value.local_path = "";
+  formState.value.local_extensions = ".txt, .md, .pdf, .docx, .html";
+  formState.value.local_recursive = true;
+  formState.value.local_max_files = 200;
+  formState.value.web_urls = "";
+  formState.value.web_allowed_domains = "";
+  formState.value.web_max_pages = 20;
+  formState.value.web_max_depth = 1;
+  formState.value.web_timeout_sec = 10;
+  formState.value.web_bearer_token = "";
+  formState.value.clear_bearer_token = false;
+  formState.value.existing_masked_token = "";
+  formState.value.s3_bucket = "";
+  formState.value.s3_prefix = "";
+  formState.value.s3_region = "us-east-1";
+  formState.value.s3_endpoint_url = "";
+  formState.value.s3_access_key_id = "";
+  formState.value.s3_secret_access_key = "";
+  formState.value.s3_masked_ak = "";
+  formState.value.s3_masked_sk = "";
+  formState.value.s3_clear_secrets = false;
+  formState.value.notion_database_ids = "";
+  formState.value.notion_page_ids = "";
+  formState.value.notion_max_pages = 100;
+  formState.value.notion_token = "";
+  formState.value.notion_masked_token = "";
+  formState.value.notion_clear_token = false;
   editorVisible.value = true;
 }
 
 function openEdit(item: ConnectorItem) {
   editingId.value = item.id;
-  formState.connector_type = item.connector_type === "web_crawl" ? "web_crawl" : "local_dir";
-  formState.name = item.name;
+  if (
+    item.connector_type === "web_crawl" ||
+    item.connector_type === "s3" ||
+    item.connector_type === "notion"
+  ) {
+    formState.value.connector_type = item.connector_type;
+  } else {
+    formState.value.connector_type = "local_dir";
+  }
+  formState.value.name = item.name;
+  formState.value.cron_expr = String(item.cron_expr || "");
   formEnabled.value = item.enabled;
   const cfg = item.config || {};
-  if (formState.connector_type === "local_dir") {
-    formState.local_path = String(cfg.path || "");
-    formState.local_extensions = Array.isArray(cfg.extensions)
+  if (formState.value.connector_type === "local_dir") {
+    formState.value.local_path = String(cfg.path || "");
+    formState.value.local_extensions = Array.isArray(cfg.extensions)
       ? cfg.extensions.join(", ")
       : ".txt, .md, .pdf, .docx, .html";
-    formState.local_recursive = cfg.recursive !== false;
-    formState.local_max_files = Number(cfg.max_files || 200);
-  } else {
-    formState.web_urls = Array.isArray(cfg.urls) ? cfg.urls.join("\n") : "";
-    formState.web_allowed_domains = Array.isArray(cfg.allowed_domains)
+    formState.value.local_recursive = cfg.recursive !== false;
+    formState.value.local_max_files = Number(cfg.max_files || 200);
+  } else if (formState.value.connector_type === "web_crawl") {
+    formState.value.web_urls = Array.isArray(cfg.urls) ? cfg.urls.join("\n") : "";
+    formState.value.web_allowed_domains = Array.isArray(cfg.allowed_domains)
       ? cfg.allowed_domains.join(", ")
       : "";
-    formState.web_max_pages = Number(cfg.max_pages || 20);
-    formState.web_max_depth = Number(cfg.max_depth ?? 1);
-    formState.web_timeout_sec = Number(cfg.timeout_sec || 10);
+    formState.value.web_max_pages = Number(cfg.max_pages || 20);
+    formState.value.web_max_depth = Number(cfg.max_depth ?? 1);
+    formState.value.web_timeout_sec = Number(cfg.timeout_sec || 10);
     const masked = String(item.secrets_masked?.bearer_token || "");
-    formState.existing_masked_token = masked;
-    formState.web_bearer_token = masked;
-    formState.clear_bearer_token = false;
+    formState.value.existing_masked_token = masked;
+    formState.value.web_bearer_token = masked;
+    formState.value.clear_bearer_token = false;
+  } else if (formState.value.connector_type === "s3") {
+    formState.value.s3_bucket = String(cfg.bucket || "");
+    formState.value.s3_prefix = String(cfg.prefix || "");
+    formState.value.s3_region = String(cfg.region || "us-east-1");
+    formState.value.s3_endpoint_url = String(cfg.endpoint_url || "");
+    formState.value.s3_masked_ak = String(item.secrets_masked?.access_key_id || "");
+    formState.value.s3_masked_sk = String(item.secrets_masked?.secret_access_key || "");
+    formState.value.s3_access_key_id = formState.value.s3_masked_ak;
+    formState.value.s3_secret_access_key = formState.value.s3_masked_sk;
+    formState.value.s3_clear_secrets = false;
+  } else {
+    formState.value.notion_database_ids = Array.isArray(cfg.database_ids)
+      ? cfg.database_ids.join(", ")
+      : "";
+    formState.value.notion_page_ids = Array.isArray(cfg.page_ids) ? cfg.page_ids.join(", ") : "";
+    formState.value.notion_max_pages = Number(cfg.max_pages || 100);
+    formState.value.notion_masked_token = String(item.secrets_masked?.integration_token || "");
+    formState.value.notion_token = formState.value.notion_masked_token;
+    formState.value.notion_clear_token = false;
   }
   editorVisible.value = true;
 }
 
 async function handleSave() {
-  if (!formState.name.trim()) {
+  if (!formState.value.name.trim()) {
     MessagePlugin.warning("请填写连接器名称");
     return;
   }
-  const config: Record<string, unknown> =
-    formState.connector_type === "local_dir"
-      ? {
-          path: formState.local_path.trim(),
-          extensions: formState.local_extensions
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          recursive: formState.local_recursive,
-          max_files: formState.local_max_files,
-        }
-      : {
-          urls: formState.web_urls
-            .split(/\r?\n/)
-            .map((s) => s.trim())
-            .filter(Boolean),
-          allowed_domains: formState.web_allowed_domains
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          max_pages: formState.web_max_pages,
-          max_depth: formState.web_max_depth,
-          timeout_sec: formState.web_timeout_sec,
-        };
+  let config: Record<string, unknown>;
+  if (formState.value.connector_type === "local_dir") {
+    config = {
+      path: formState.value.local_path.trim(),
+      extensions: formState.value.local_extensions
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      recursive: formState.value.local_recursive,
+      max_files: formState.value.local_max_files,
+    };
+  } else if (formState.value.connector_type === "web_crawl") {
+    config = {
+      urls: formState.value.web_urls
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      allowed_domains: formState.value.web_allowed_domains
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      max_pages: formState.value.web_max_pages,
+      max_depth: formState.value.web_max_depth,
+      timeout_sec: formState.value.web_timeout_sec,
+    };
+  } else if (formState.value.connector_type === "s3") {
+    config = {
+      bucket: formState.value.s3_bucket.trim(),
+      prefix: formState.value.s3_prefix.trim(),
+      region: formState.value.s3_region.trim() || "us-east-1",
+      endpoint_url: formState.value.s3_endpoint_url.trim(),
+    };
+  } else {
+    config = {
+      database_ids: formState.value.notion_database_ids
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      page_ids: formState.value.notion_page_ids
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      max_pages: formState.value.notion_max_pages,
+    };
+  }
 
   saving.value = true;
   try {
     if (!editingId.value) {
       const secrets: Record<string, unknown> = {};
-      if (formState.connector_type === "web_crawl" && formState.web_bearer_token.trim()) {
-        secrets.bearer_token = formState.web_bearer_token.trim();
+      if (formState.value.connector_type === "web_crawl" && formState.value.web_bearer_token.trim()) {
+        secrets.bearer_token = formState.value.web_bearer_token.trim();
+      } else if (formState.value.connector_type === "s3") {
+        if (formState.value.s3_access_key_id.trim()) {
+          secrets.access_key_id = formState.value.s3_access_key_id.trim();
+        }
+        if (formState.value.s3_secret_access_key.trim()) {
+          secrets.secret_access_key = formState.value.s3_secret_access_key.trim();
+        }
+      } else if (formState.value.connector_type === "notion" && formState.value.notion_token.trim()) {
+        secrets.integration_token = formState.value.notion_token.trim();
       }
       await createConnector(props.kbId, {
-        connector_type: formState.connector_type,
-        name: formState.name.trim(),
+        connector_type: formState.value.connector_type,
+        name: formState.value.name.trim(),
         config,
         secrets,
+        cron_expr: formState.value.cron_expr.trim() || null,
         enabled: formEnabled.value,
       });
       MessagePlugin.success("连接器已创建");
     } else {
       const secrets: Record<string, unknown> = {};
       const clearSecrets: string[] = [];
-      if (formState.connector_type === "web_crawl") {
-        if (formState.clear_bearer_token) {
+      if (formState.value.connector_type === "web_crawl") {
+        if (formState.value.clear_bearer_token) {
           clearSecrets.push("bearer_token");
         } else if (
-          formState.web_bearer_token.trim() &&
-          formState.web_bearer_token.trim() !== formState.existing_masked_token
+          formState.value.web_bearer_token.trim() &&
+          formState.value.web_bearer_token.trim() !== formState.value.existing_masked_token
         ) {
-          secrets.bearer_token = formState.web_bearer_token.trim();
+          secrets.bearer_token = formState.value.web_bearer_token.trim();
+        }
+      } else if (formState.value.connector_type === "s3") {
+        if (formState.value.s3_clear_secrets) {
+          clearSecrets.push("access_key_id", "secret_access_key");
+        } else {
+          if (
+            formState.value.s3_access_key_id.trim() &&
+            formState.value.s3_access_key_id.trim() !== formState.value.s3_masked_ak
+          ) {
+            secrets.access_key_id = formState.value.s3_access_key_id.trim();
+          }
+          if (
+            formState.value.s3_secret_access_key.trim() &&
+            formState.value.s3_secret_access_key.trim() !== formState.value.s3_masked_sk
+          ) {
+            secrets.secret_access_key = formState.value.s3_secret_access_key.trim();
+          }
+        }
+      } else if (formState.value.connector_type === "notion") {
+        if (formState.value.notion_clear_token) {
+          clearSecrets.push("integration_token");
+        } else if (
+          formState.value.notion_token.trim() &&
+          formState.value.notion_token.trim() !== formState.value.notion_masked_token
+        ) {
+          secrets.integration_token = formState.value.notion_token.trim();
         }
       }
       await updateConnector(props.kbId, editingId.value, {
-        name: formState.name.trim(),
+        name: formState.value.name.trim(),
         config,
         secrets: Object.keys(secrets).length ? secrets : undefined,
         clear_secrets: clearSecrets.length ? clearSecrets : undefined,
+        cron_expr: formState.value.cron_expr.trim() || "",
         enabled: formEnabled.value,
       });
       MessagePlugin.success("连接器已更新");
@@ -365,6 +482,8 @@ onMounted(() => {
           <t-select v-model="formState.connector_type" :disabled="isEditing">
             <t-option value="local_dir" label="本地沙箱目录 (local_dir)" />
             <t-option value="web_crawl" label="受控网页抓取 (web_crawl)" />
+            <t-option value="s3" label="S3 / MinIO 对象存储 (s3)" />
+            <t-option value="notion" label="Notion 协同文档 (notion)" />
           </t-select>
         </t-form-item>
         <t-form-item label="连接器名称">
@@ -387,7 +506,7 @@ onMounted(() => {
           </t-form-item>
         </template>
 
-        <template v-else>
+        <template v-else-if="formState.connector_type === 'web_crawl'">
           <t-form-item label="起始公网 URL（每行一个）">
             <t-textarea
               v-model="formState.web_urls"
@@ -417,6 +536,49 @@ onMounted(() => {
             </t-checkbox>
           </t-form-item>
         </template>
+
+        <template v-else-if="formState.connector_type === 's3'">
+          <t-form-item label="Bucket 名称">
+            <t-input v-model="formState.s3_bucket" placeholder="例如：company-kb-docs" />
+          </t-form-item>
+          <t-form-item label="对象前缀与 Region">
+            <t-space>
+              <t-input v-model="formState.s3_prefix" placeholder="prefix（可选，如 manuals/）" />
+              <t-input v-model="formState.s3_region" placeholder="us-east-1" />
+            </t-space>
+          </t-form-item>
+          <t-form-item label="自定义 Endpoint URL（兼容 MinIO/OSS，可选）">
+            <t-input v-model="formState.s3_endpoint_url" placeholder="https://s3.example.com" />
+          </t-form-item>
+          <t-form-item label="Access Key ID / Secret Access Key（加密存储）">
+            <t-space direction="vertical" style="width: 100%">
+              <t-input v-model="formState.s3_access_key_id" type="password" placeholder="Access Key ID" />
+              <t-input v-model="formState.s3_secret_access_key" type="password" placeholder="Secret Access Key" />
+              <t-checkbox v-if="isEditing && (formState.s3_masked_ak || formState.s3_masked_sk)" v-model="formState.s3_clear_secrets">
+                清除已保存的 S3 凭据
+              </t-checkbox>
+            </t-space>
+          </t-form-item>
+        </template>
+
+        <template v-else>
+          <t-form-item label="Database IDs（逗号分隔，留空则拉取集成可见全部页面）">
+            <t-input v-model="formState.notion_database_ids" placeholder="db_id_1, db_id_2" />
+          </t-form-item>
+          <t-form-item label="指定 Page IDs（逗号分隔，可选）">
+            <t-input v-model="formState.notion_page_ids" placeholder="page_id_1, page_id_2" />
+          </t-form-item>
+          <t-form-item label="Integration Token（加密存储）">
+            <t-input v-model="formState.notion_token" type="password" placeholder="secret_xxx" />
+            <t-checkbox v-if="isEditing && formState.notion_masked_token" v-model="formState.notion_clear_token">
+              清除已保存的 Integration Token
+            </t-checkbox>
+          </t-form-item>
+        </template>
+
+        <t-form-item label="定时同步 Cron 表达式（可选，5 段 UTC 格式，如 */30 * * * *）">
+          <t-input v-model="formState.cron_expr" placeholder="留空表示仅手动同步" />
+        </t-form-item>
 
         <t-form-item label="启用状态">
           <t-checkbox v-model="formEnabled">启用该连接器</t-checkbox>

@@ -26,6 +26,7 @@ from backend.app.services.connectors import (
     sync_connector,
     sync_connector_task,
     validate_connector_config,
+    validate_cron_expr,
 )
 from backend.app.services.kb_pipeline import (
     SourceBusyError,
@@ -170,6 +171,13 @@ def create_connector(
     except (ConnectorSecurityError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
 
+    cron_expr: str | None = None
+    if payload.cron_expr and payload.cron_expr.strip():
+        try:
+            cron_expr = validate_cron_expr(payload.cron_expr)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
     encrypted = encrypt_secrets(payload.secrets, settings=settings)
     connector = DataSourceConnector(
         knowledge_base_id=knowledge_base_id,
@@ -178,7 +186,7 @@ def create_connector(
         config_json=normalized_cfg,
         secrets_encrypted=encrypted,
         cursor_state={},
-        cron_expr=payload.cron_expr.strip() if payload.cron_expr else None,
+        cron_expr=cron_expr,
         enabled=payload.enabled,
     )
     session.add(connector)
@@ -248,7 +256,14 @@ def update_connector(
     if payload.secrets is not None or payload.clear_secrets:
         connector.secrets_encrypted = encrypt_secrets(merged_secrets, settings=settings)
     if payload.cron_expr is not None:
-        connector.cron_expr = payload.cron_expr.strip() or None
+        raw_cron = payload.cron_expr.strip()
+        if not raw_cron:
+            connector.cron_expr = None
+        else:
+            try:
+                connector.cron_expr = validate_cron_expr(raw_cron)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
     if payload.enabled is not None:
         connector.enabled = payload.enabled
 

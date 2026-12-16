@@ -69,13 +69,13 @@ def test_connectors_api_rbac_secret_masking_and_e2e_sync(
     )
     base = f"/api/knowledge-bases/{kb.id}/connectors"
 
-    # 1. 预留类型返回 501，越界路径返回 422
-    r_s3 = client.post(
+    # 1. 未知类型返回 422，越界路径返回 422
+    r_unknown = client.post(
         base,
         headers=editor_h,
-        json={"connector_type": "s3", "name": "S3", "config": {"bucket": "b"}},
+        json={"connector_type": "unknown_src", "name": "Unknown", "config": {}},
     )
-    assert r_s3.status_code == 501
+    assert r_unknown.status_code == 422
 
     r_bad_path = client.post(
         base,

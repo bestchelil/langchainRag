@@ -177,6 +177,8 @@ class Settings(BaseSettings):
     connector_max_items_per_sync: int = Field(default=200, ge=1, le=2000)
     connector_web_timeout_sec: int = Field(default=10, ge=1, le=60)
     connector_web_max_pages: int = Field(default=50, ge=1, le=500)
+    connector_s3_allow_private_endpoints: bool = False
+    connector_schedule_enabled: bool = True
 
     # —— 可观测性（OpenTelemetry）——
     otel_enabled: bool = False
