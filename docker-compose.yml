@@ -132,5 +132,24 @@ services:
       milvus:
         condition: service_healthy
 
+  beat:
+    image: langchainrag-backend:latest
+    working_dir: /app
+    volumes:
+      - .:/app
+    env_file:
+      - backend/.env
+    environment:
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-changeme}@mysql:3306/gov_rag?charset=utf8mb4
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    command: python -m celery -A backend.app.core.celery_app:celery_app beat --loglevel=info
+    restart: on-failure
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   mysql_data:

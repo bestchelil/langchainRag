@@ -56,6 +56,10 @@ def test_smoke_e2e_run_smoke_success_and_cleanup(monkeypatch: pytest.MonkeyPatch
             return _FakeHttpResp(200, [{"chunk_id": "c1", "content": "FastAPI"}])
         if url.endswith("/graph"):
             return _FakeHttpResp(200, {"entities": [], "relations": []})
+        if url.endswith("/wiki/pages"):
+            return _FakeHttpResp(200, {"items": [], "total": 0})
+        if url.endswith("/connectors") or url.endswith("/channels"):
+            return _FakeHttpResp(200, [])
         if url.endswith("/api/chat/sessions") and method == "POST":
             return _FakeHttpResp(201, {"id": "sess-smoke"})
         if url.endswith("/messages") and method == "POST":
@@ -106,6 +110,10 @@ def test_smoke_e2e_include_react_mode(monkeypatch: pytest.MonkeyPatch) -> None:
             return _FakeHttpResp(200, [{"chunk_id": "c1", "content": "FastAPI"}])
         if url.endswith("/graph"):
             return _FakeHttpResp(200, {"entities": [], "relations": []})
+        if url.endswith("/wiki/pages"):
+            return _FakeHttpResp(200, {"items": [], "total": 0})
+        if url.endswith("/connectors") or url.endswith("/channels"):
+            return _FakeHttpResp(200, [])
         if url.endswith("/api/chat/sessions") and method == "POST":
             body = json.loads(req.data.decode("utf-8"))
             mode = str(body.get("agent_mode", "rag"))

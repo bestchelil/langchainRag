@@ -197,6 +197,22 @@ def run_smoke(
         )
         _record("graph_overview", st_graph == 200 and "entities" in (graph_body or {}), graph_body)
 
+        # 4.5 二期扩展接口可达性校验（Wiki / Connectors / Channels）
+        st_wiki, _ = _request_json(
+            base_url, "GET", f"/api/knowledge-bases/{kb_id}/wiki/pages", token=token
+        )
+        _record("ext2_wiki_list", st_wiki == 200)
+
+        st_conn, _ = _request_json(
+            base_url, "GET", f"/api/knowledge-bases/{kb_id}/connectors", token=token
+        )
+        _record("ext3_connectors_list", st_conn == 200)
+
+        st_chan, _ = _request_json(
+            base_url, "GET", f"/api/knowledge-bases/{kb_id}/channels", token=token
+        )
+        _record("ext3c_channels_list", st_chan == 200)
+
         if not skip_chat:
             st_sess, sess_body = _request_json(
                 base_url,

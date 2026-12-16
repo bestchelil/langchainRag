@@ -54,8 +54,10 @@ class ReconcileReport:
         a_issues = len(self.assets.get("orphan_kb_dirs", [])) + len(
             self.assets.get("orphan_source_dirs", [])
         )
-        s_issues = len(self.stale_sources.get("stuck_source_ids", [])) + len(
-            self.stale_sources.get("stuck_graph_source_ids", [])
+        s_issues = (
+            len(self.stale_sources.get("stuck_source_ids", []))
+            + len(self.stale_sources.get("stuck_graph_source_ids", []))
+            + len(self.stale_sources.get("stuck_sync_job_ids", []))
         )
         return v_issues + g_issues + a_issues + s_issues
 
@@ -438,12 +440,44 @@ def reconcile_stale_sources(
                 skipped_busy_ids.append(sid)
         session.flush()
 
+    stuck_sync_job_ids: list[str] = []
+    marked_sync_jobs_count = 0
+    existing_tables = set(inspect(session.connection()).get_table_names())
+    if "connector_sync_job" in existing_tables:
+        from backend.db.connector_models import ConnectorSyncJob, DataSourceConnector
+
+        job_stmt = select(ConnectorSyncJob).where(
+            ConnectorSyncJob.status.in_(["pending", "running"])
+        )
+        if kb_id:
+            job_stmt = job_stmt.where(ConnectorSyncJob.knowledge_base_id == kb_id)
+        for job in session.scalars(job_stmt).all():
+            updated_job = _normalize_utc(job.updated_at or job.created_at)
+            if updated_job is None or updated_job >= cutoff:
+                continue
+            stuck_sync_job_ids.append(job.id)
+            if repair:
+                job.status = "failed"
+                job.finished_at = current_time
+                job.error_message = (
+                    f"同步任务卡死超过 {stale_minutes} 分钟，已由对账脚本收敛标记为失败"
+                )
+                conn = session.get(DataSourceConnector, job.connector_id)
+                if conn is not None and conn.last_sync_status == "running":
+                    conn.last_sync_status = "failed"
+                    conn.last_error = job.error_message
+                marked_sync_jobs_count += 1
+        if repair and marked_sync_jobs_count:
+            session.flush()
+
     return {
         "status": "ok",
         "stale_minutes": int(stale_minutes),
         "stuck_source_ids": stuck_source_ids,
         "stuck_graph_source_ids": stuck_graph_source_ids,
+        "stuck_sync_job_ids": stuck_sync_job_ids,
         "marked_failed_count": marked_failed_count,
+        "marked_sync_jobs_count": marked_sync_jobs_count,
         "skipped_busy_ids": skipped_busy_ids,
     }
 

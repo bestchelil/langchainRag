@@ -12,6 +12,7 @@ import {
 } from "@/api/knowledge-base";
 import type { KnowledgeBaseDetail, KnowledgeMemberItem } from "@/types/api";
 import { ApiError } from "@/utils/request";
+import IMChannelsPanel from "@/views/knowledge/settings/IMChannelsPanel.vue";
 
 const props = defineProps<{ kbId: string }>();
 const emit = defineEmits<{ updated: [] }>();
@@ -155,6 +156,8 @@ onMounted(() => void loadAll());
         </div>
       </div>
     </section>
+
+    <IMChannelsPanel :kb-id="kbId" />
   </div>
 </template>
 

@@ -6,6 +6,7 @@ import { useI18n } from "vue-i18n";
 import SettingsModalShell from "@/components/SettingsModalShell.vue";
 import { useUIStore } from "@/stores/ui";
 import GeneralSettings from "@/views/settings/GeneralSettings.vue";
+import McpSettings from "@/views/settings/McpSettings.vue";
 import SystemInfo from "@/views/settings/SystemInfo.vue";
 
 const route = useRoute();
@@ -18,6 +19,7 @@ const visible = computed(() => uiStore.showSettingsModal || route.path === "/pla
 
 const navItems = computed(() => [
   { key: "general", label: t("settings.general"), icon: "setting" },
+  { key: "mcp", label: "MCP 只读密钥", icon: "setting" },
   { key: "system", label: t("settings.system"), icon: "server" },
 ]);
 
@@ -73,6 +75,7 @@ function close() {
     </template>
 
     <GeneralSettings v-if="currentSection === 'general'" />
+    <McpSettings v-else-if="currentSection === 'mcp'" />
     <SystemInfo v-else />
   </SettingsModalShell>
 </template>

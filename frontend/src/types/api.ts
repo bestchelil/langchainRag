@@ -432,6 +432,51 @@ export interface SyncJobItem {
   created_at: string | null;
 }
 
+// ===== MCP Server & IM Channels (Extension-3C) =====
+export interface McpTokenItem {
+  id: string;
+  name: string;
+  token_prefix: string;
+  knowledge_base_ids: string[];
+  enabled: boolean;
+  expires_at?: string | null;
+  last_used_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface McpTokenCreatePayload {
+  name: string;
+  knowledge_base_ids: string[];
+  expires_at?: string | null;
+}
+
+export interface McpTokenCreateResult extends McpTokenItem {
+  token: string;
+}
+
+export type ImPlatform = "feishu" | "wecom" | "dingtalk";
+
+export interface ImChannelItem {
+  id: string;
+  knowledge_base_id: string;
+  platform: ImPlatform | string;
+  name: string;
+  config: Record<string, unknown>;
+  secret_keys: string[];
+  secrets_masked: Record<string, unknown>;
+  enabled: boolean;
+  last_event_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface ImChannelCreatePayload {
+  platform: ImPlatform;
+  name: string;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, string>;
+  enabled?: boolean;
+}
+
 // ===== 多轮 ReAct 对话 =====
 export interface ChatSessionItem {
   id: string;

@@ -388,3 +388,44 @@ def test_reconcile_cli_dry_run_json_and_strict_exit_code(
     out_text = capsys.readouterr().out
     assert "知识库三方一致性对账报告 (repair)" in out_text
     assert not (asset_root / "orphan-kb").exists()
+
+
+def test_reconcile_stale_connector_sync_job(db_session: Session, tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from backend.app.services.reconcile import reconcile_stale_sources
+    from backend.db.connector_models import ConnectorSyncJob, DataSourceConnector
+    from backend.db.knowledge_models import KnowledgeBase
+
+    kb = KnowledgeBase(name="Reconcile Sync KB", created_by="u1")
+    db_session.add(kb)
+    db_session.flush()
+    conn = DataSourceConnector(
+        knowledge_base_id=kb.id,
+        connector_type="local_dir",
+        name="Local",
+        config_json={"path": str(tmp_path)},
+        last_sync_status="running",
+    )
+    db_session.add(conn)
+    db_session.flush()
+    old_time = datetime.now(UTC) - timedelta(hours=3)
+    stuck_job = ConnectorSyncJob(
+        knowledge_base_id=kb.id,
+        connector_id=conn.id,
+        status="running",
+        created_at=old_time,
+        updated_at=old_time,
+    )
+    db_session.add(stuck_job)
+    db_session.commit()
+
+    dry = reconcile_stale_sources(db_session, kb_id=kb.id, stale_minutes=60, repair=False)
+    assert stuck_job.id in dry["stuck_sync_job_ids"]
+
+    repaired = reconcile_stale_sources(db_session, kb_id=kb.id, stale_minutes=60, repair=True)
+    assert repaired["marked_sync_jobs_count"] == 1
+    db_session.refresh(stuck_job)
+    db_session.refresh(conn)
+    assert stuck_job.status == "failed"
+    assert conn.last_sync_status == "failed"
