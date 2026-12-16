@@ -262,6 +262,7 @@ def delete_knowledge_base(
                 KgRelation,
                 KgRelationEvidence,
             )
+            from backend.db.integration_models import ImChannel, ImChannelSessionMap
             from backend.db.wiki_models import (
                 WikiFolder,
                 WikiPage,
@@ -282,6 +283,27 @@ def delete_knowledge_base(
                     delete(DataSourceConnector).where(
                         DataSourceConnector.knowledge_base_id == knowledge_base_id
                     )
+                )
+            if (
+                ImChannelSessionMap.__tablename__ in existing_tables
+                and ImChannel.__tablename__ in existing_tables
+            ):
+                ch_ids = list(
+                    session.scalars(
+                        select(ImChannel.id).where(
+                            ImChannel.knowledge_base_id == knowledge_base_id
+                        )
+                    ).all()
+                )
+                if ch_ids:
+                    session.execute(
+                        delete(ImChannelSessionMap).where(
+                            ImChannelSessionMap.channel_id.in_(ch_ids)
+                        )
+                    )
+            if ImChannel.__tablename__ in existing_tables:
+                session.execute(
+                    delete(ImChannel).where(ImChannel.knowledge_base_id == knowledge_base_id)
                 )
             if WikiPageEvidence.__tablename__ in existing_tables:
                 session.execute(

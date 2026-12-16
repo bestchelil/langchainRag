@@ -23,9 +23,10 @@ def test_legacy_and_deferred_routes_removed(client: TestClient) -> None:
         ("GET", "/api/chunks/stats"),
         ("POST", "/api/ask"),
         ("GET", "/api/wiki/pages"),
-        ("POST", "/api/mcp"),
         ("POST", "/api/channels/feishu/webhook"),
     ]
     for method, path in removed_paths:
         res = client.request(method, path)
         assert res.status_code == 404, f"{method} {path} should be 404, got {res.status_code}"
+    # Extension-3C MCP 端点默认开关关闭时返回 503
+    assert client.post("/api/mcp").status_code == 503

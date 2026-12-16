@@ -26,6 +26,9 @@ EXPECTED_CORE_TABLES = {
     "wiki_page_evidence",
     "data_source_connector",
     "connector_sync_job",
+    "mcp_api_token",
+    "im_channel",
+    "im_channel_session_map",
 }
 
 
@@ -68,3 +71,16 @@ def test_alembic_upgrade_head_creates_all_core_tables(tmp_path: Path) -> None:
     finally:
         engine.dispose()
     assert {"data_source_connector", "connector_sync_job"}.issubset(after_reupgrade)
+    assert {"mcp_api_token", "im_channel", "im_channel_session_map"}.issubset(after_reupgrade)
+
+    command.downgrade(cfg, "a4c8d2e1f903")
+    engine = create_engine(db_url)
+    try:
+        after_ext3c_downgrade = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert "mcp_api_token" not in after_ext3c_downgrade
+    assert "im_channel" not in after_ext3c_downgrade
+    assert "im_channel_session_map" not in after_ext3c_downgrade
+
+    command.upgrade(cfg, "head")

@@ -180,6 +180,11 @@ class Settings(BaseSettings):
     connector_s3_allow_private_endpoints: bool = False
     connector_schedule_enabled: bool = True
 
+    # —— MCP Server & IM Channels (Extension-3C) ——
+    mcp_enabled: bool = False
+    channels_enabled: bool = False
+    channel_replay_window_sec: int = Field(default=300, ge=30, le=3600)
+
     # —— 可观测性（OpenTelemetry）——
     otel_enabled: bool = False
     otel_exporter_otlp_endpoint: str = "http://localhost:4317"

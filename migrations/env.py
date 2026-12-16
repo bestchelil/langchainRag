@@ -8,6 +8,7 @@ from sqlalchemy import engine_from_config, pool
 import backend.db.chat_models  # noqa: F401
 import backend.db.connector_models  # noqa: F401
 import backend.db.graph_models  # noqa: F401
+import backend.db.integration_models  # noqa: F401
 import backend.db.knowledge_models  # noqa: F401
 import backend.db.models  # noqa: F401
 import backend.db.wiki_models  # noqa: F401
