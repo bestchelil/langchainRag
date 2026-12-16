@@ -19,7 +19,7 @@ const menuStore = useMenuStore();
 const settingsStore = useSettingsStore();
 
 const query = ref("");
-const mode = ref<"rag" | "react">("rag");
+const mode = ref<"rag" | "react">(settingsStore.chatMode);
 const selectedKbIds = ref<string[]>([...settingsStore.selectedKnowledgeBases]);
 const creating = ref(false);
 

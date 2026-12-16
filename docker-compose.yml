@@ -134,6 +134,9 @@ services:
 
   beat:
     image: langchainrag-backend:latest
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     working_dir: /app
     volumes:
       - .:/app
@@ -149,6 +152,18 @@ services:
       mysql:
         condition: service_healthy
       redis:
+        condition: service_healthy
+
+  frontend:
+    image: langchainrag-frontend:latest
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    restart: on-failure
+    depends_on:
+      api:
         condition: service_healthy
 
 volumes:

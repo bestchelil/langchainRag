@@ -21,6 +21,10 @@ const detail = ref<KnowledgeBaseDetail | null>(null);
 const members = ref<KnowledgeMemberItem[]>([]);
 const name = ref("");
 const description = ref("");
+const parentChunkSize = ref(1200);
+const parentChunkOverlap = ref(0);
+const childChunkSize = ref(250);
+const childChunkOverlap = ref(50);
 const saving = ref(false);
 const reindexing = ref(false);
 
@@ -34,6 +38,13 @@ async function loadAll() {
     detail.value = d;
     name.value = d.name;
     description.value = d.description ?? "";
+    const cc = (d.chunk_config || {}) as Record<string, unknown>;
+    parentChunkSize.value = typeof cc.parent_chunk_size === "number" ? cc.parent_chunk_size : 1200;
+    parentChunkOverlap.value =
+      typeof cc.parent_chunk_overlap === "number" ? cc.parent_chunk_overlap : 0;
+    childChunkSize.value = typeof cc.child_chunk_size === "number" ? cc.child_chunk_size : 250;
+    childChunkOverlap.value =
+      typeof cc.child_chunk_overlap === "number" ? cc.child_chunk_overlap : 50;
     members.value = m;
   } catch (err) {
     MessagePlugin.error(err instanceof ApiError ? err.message : "加载知识库设置失败");
@@ -45,11 +56,29 @@ async function saveInfo() {
     MessagePlugin.warning("名称不能为空");
     return;
   }
+  if (childChunkSize.value > parentChunkSize.value) {
+    MessagePlugin.warning("子块大小不能大于父块大小");
+    return;
+  }
+  if (parentChunkOverlap.value >= parentChunkSize.value) {
+    MessagePlugin.warning("父块重叠必须小于父块大小");
+    return;
+  }
+  if (childChunkOverlap.value >= childChunkSize.value) {
+    MessagePlugin.warning("子块重叠必须小于子块大小");
+    return;
+  }
   saving.value = true;
   try {
     detail.value = await updateKnowledgeBase(props.kbId, {
       name: name.value.trim(),
       description: description.value.trim() || null,
+      chunk_config: {
+        parent_chunk_size: parentChunkSize.value,
+        parent_chunk_overlap: parentChunkOverlap.value,
+        child_chunk_size: childChunkSize.value,
+        child_chunk_overlap: childChunkOverlap.value,
+      },
     });
     MessagePlugin.success("知识库信息已保存");
     emit("updated");
@@ -115,6 +144,20 @@ onMounted(() => void loadAll());
         <t-form-item label="描述">
           <t-textarea v-model="description" :autosize="{ minRows: 3, maxRows: 5 }" />
         </t-form-item>
+        <div class="chunk-cfg-grid">
+          <t-form-item label="父块上限 (200–8000)">
+            <t-input-number v-model="parentChunkSize" :min="200" :max="8000" :step="100" />
+          </t-form-item>
+          <t-form-item label="父块重叠 (0–2000)">
+            <t-input-number v-model="parentChunkOverlap" :min="0" :max="2000" :step="20" />
+          </t-form-item>
+          <t-form-item label="子块上限 (50–2000)">
+            <t-input-number v-model="childChunkSize" :min="50" :max="2000" :step="50" />
+          </t-form-item>
+          <t-form-item label="子块重叠 (0–500)">
+            <t-input-number v-model="childChunkOverlap" :min="0" :max="500" :step="10" />
+          </t-form-item>
+        </div>
         <div v-if="detail" class="meta-pills">
           <t-tag variant="light">Embedding: {{ detail.embedding_model_id }}</t-tag>
           <t-tag variant="light" theme="primary">Generation: v{{ detail.active_generation }}</t-tag>
@@ -175,6 +218,11 @@ onMounted(() => void loadAll());
   h3 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
 }
 .meta-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chunk-cfg-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
 .mt-14 { margin-top: 14px; }
 .member-add-row { display: flex; gap: 8px; margin-bottom: 14px; }
 .uid-input { flex: 1; }
