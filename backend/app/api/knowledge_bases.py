@@ -255,6 +255,7 @@ def delete_knowledge_base(
                     settings=settings,
                 )
             # 显式清理关联子表（兼容未启用 FK CASCADE 的 SQLite）。
+            from backend.db.connector_models import ConnectorSyncJob, DataSourceConnector
             from backend.db.graph_models import (
                 KgEntity,
                 KgEntityEvidence,
@@ -270,6 +271,18 @@ def delete_knowledge_base(
 
             # 使用 session 当前连接做表探测，避免 Engine 级 inspect 在 StaticPool 下触发隐式回滚
             existing_tables = set(inspect(session.connection()).get_table_names())
+            if ConnectorSyncJob.__tablename__ in existing_tables:
+                session.execute(
+                    delete(ConnectorSyncJob).where(
+                        ConnectorSyncJob.knowledge_base_id == knowledge_base_id
+                    )
+                )
+            if DataSourceConnector.__tablename__ in existing_tables:
+                session.execute(
+                    delete(DataSourceConnector).where(
+                        DataSourceConnector.knowledge_base_id == knowledge_base_id
+                    )
+                )
             if WikiPageEvidence.__tablename__ in existing_tables:
                 session.execute(
                     delete(WikiPageEvidence).where(

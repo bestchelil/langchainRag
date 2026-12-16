@@ -372,31 +372,63 @@ export interface GraphSearchResponse {
 }
 
 // ===== 数据源连接器 =====
+export type ConnectorType = "local_dir" | "web_crawl" | "s3" | "notion";
+
 export interface ConnectorItem {
   id: string;
-  knowledge_base_id?: string;
-  connector_type: "local_dir" | "github" | "rss" | "feishu" | "notion";
+  knowledge_base_id: string;
+  connector_type: ConnectorType | string;
   name: string;
+  config: Record<string, unknown>;
+  secret_keys: string[];
+  secrets_masked: Record<string, unknown>;
+  cursor_state: Record<string, unknown>;
   cron_expr?: string | null;
   enabled: boolean;
+  last_sync_at?: string | null;
+  last_sync_status?: string | null;
+  last_error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
-export interface SyncTriggerResult {
-  job_id: string;
-  status: string;
-  added_count: number;
-  updated_count: number;
-  deleted_count: number;
-  error_message: string | null;
+export interface ConnectorCreatePayload {
+  connector_type: ConnectorType | string;
+  name: string;
+  config: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
+  cron_expr?: string | null;
+  enabled?: boolean;
+}
+
+export interface ConnectorUpdatePayload {
+  name?: string;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
+  clear_secrets?: string[];
+  cron_expr?: string | null;
+  enabled?: boolean;
 }
 
 export interface SyncJobItem {
   id: string;
+  knowledge_base_id: string;
+  connector_id: string;
+  trigger_type: string;
+  triggered_by?: string | null;
   status: string;
+  scanned_count: number;
   added_count: number;
   updated_count: number;
+  skipped_count: number;
   deleted_count: number;
+  failed_count: number;
+  cursor_before?: Record<string, unknown> | null;
+  cursor_after?: Record<string, unknown> | null;
   error_message: string | null;
+  item_errors: Array<{ external_id: string; filename: string; error: string }>;
+  started_at?: string | null;
+  finished_at?: string | null;
   created_at: string | null;
 }
 

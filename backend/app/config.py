@@ -171,6 +171,13 @@ class Settings(BaseSettings):
     sandbox_docker_image: str = "python:3.11-slim"
     sandbox_timeout_sec: int = 15
 
+    # —— 外部数据源 Connectors ——
+    connector_secret_key: str = ""
+    connector_local_allowed_roots: list[str] = []
+    connector_max_items_per_sync: int = Field(default=200, ge=1, le=2000)
+    connector_web_timeout_sec: int = Field(default=10, ge=1, le=60)
+    connector_web_max_pages: int = Field(default=50, ge=1, le=500)
+
     # —— 可观测性（OpenTelemetry）——
     otel_enabled: bool = False
     otel_exporter_otlp_endpoint: str = "http://localhost:4317"

@@ -367,25 +367,47 @@ def stage_kb_source(
     settings: Any,
     asset_root: Path,
     force_reparse: bool = False,
+    source_type: str = "upload",
+    connector_id: str | None = None,
+    external_id: str | None = None,
+    artifact_path: str | None = None,
+    existing_source: KnowledgeSource | None = None,
 ) -> tuple[KnowledgeSource, bool]:
     """校验上传文件、按 sha256 判重并将原文件安全落盘，返回 (source, should_process)。"""
     max_bytes = int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024))
     validated = validate_and_sniff(content, filename=filename, max_file_bytes=max_bytes)
 
-    existing = session.scalar(
-        select(KnowledgeSource).where(
-            KnowledgeSource.knowledge_base_id == knowledge_base_id,
-            KnowledgeSource.source_sha256 == validated.sha256,
+    existing: KnowledgeSource | None = existing_source
+    if existing is None:
+        existing = session.scalar(
+            select(KnowledgeSource).where(
+                KnowledgeSource.knowledge_base_id == knowledge_base_id,
+                KnowledgeSource.source_sha256 == validated.sha256,
+            )
         )
-    )
 
     if existing is not None:
         if existing.status == "deleting":
             raise RuntimeError("文档正在删除中，请稍后再重新上传")
-        if not force_reparse and existing.status not in {"failed", "deleted"}:
+        if (
+            existing_source is None
+            and not force_reparse
+            and existing.status not in {"failed", "deleted"}
+        ):
             return existing, False
         src = existing
         src.filename = validated.filename
+        src.source_sha256 = validated.sha256
+        if artifact_path is not None:
+            src.artifact_path = artifact_path
+        elif not src.artifact_path:
+            src.artifact_path = f"kb:{knowledge_base_id}/{validated.sha256}"
+        if source_type != "upload" or not src.source_type:
+            src.source_type = source_type
+        if connector_id is not None:
+            src.connector_id = connector_id
+        if external_id is not None:
+            src.external_id = external_id
         src.status = "pending"
         src.failed_stage = None
         src.error_message = None
@@ -410,8 +432,10 @@ def stage_kb_source(
             knowledge_base_id=knowledge_base_id,
             filename=validated.filename,
             source_sha256=validated.sha256,
-            artifact_path=f"kb:{knowledge_base_id}/{validated.sha256}",
-            source_type="upload",
+            artifact_path=artifact_path or f"kb:{knowledge_base_id}/{validated.sha256}",
+            source_type=source_type,
+            connector_id=connector_id,
+            external_id=external_id,
             status="pending",
         )
         session.add(src)

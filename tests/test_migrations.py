@@ -24,6 +24,8 @@ EXPECTED_CORE_TABLES = {
     "wiki_page",
     "wiki_page_revision",
     "wiki_page_evidence",
+    "data_source_connector",
+    "connector_sync_job",
 }
 
 
@@ -48,3 +50,21 @@ def test_alembic_upgrade_head_creates_all_core_tables(tmp_path: Path) -> None:
     assert not missing, f"缺少核心表: {sorted(missing)}"
     assert "technical_document" not in tables
     assert "document_chunk" not in tables
+
+    # 验证 Extension-3A 迁移降级与再次升级幂等可逆
+    command.downgrade(cfg, "f3a1b9c2d4e5")
+    engine = create_engine(db_url)
+    try:
+        after_downgrade = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert "data_source_connector" not in after_downgrade
+    assert "connector_sync_job" not in after_downgrade
+
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    try:
+        after_reupgrade = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert {"data_source_connector", "connector_sync_job"}.issubset(after_reupgrade)

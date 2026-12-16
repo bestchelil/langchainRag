@@ -18,6 +18,7 @@ def make_celery() -> Celery:
         include=[
             "backend.app.services.kb_pipeline",
             "backend.app.services.wiki.tasks",
+            "backend.app.services.connectors.tasks",
         ],
     )
 

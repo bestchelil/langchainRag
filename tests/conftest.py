@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import backend.db.chat_models  # noqa: F401
+import backend.db.connector_models  # noqa: F401
 import backend.db.graph_models  # noqa: F401
 import backend.db.knowledge_models  # noqa: F401
 import backend.db.models  # noqa: F401

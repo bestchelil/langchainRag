@@ -9,6 +9,7 @@ import type { KnowledgeBaseDetail } from "@/types/api";
 import ChunkRetrievalView from "@/views/knowledge/components/ChunkRetrievalView.vue";
 import DocumentListView from "@/views/knowledge/components/DocumentListView.vue";
 import GraphExplorerView from "@/views/knowledge/components/GraphExplorerView.vue";
+import ConnectorManagerView from "@/views/knowledge/connectors/ConnectorManagerView.vue";
 import KBShareSettings from "@/views/knowledge/settings/KBShareSettings.vue";
 import WikiBrowser from "@/views/knowledge/wiki/WikiBrowser.vue";
 
@@ -127,6 +128,9 @@ onMounted(() => {
         </t-tab-panel>
         <t-tab-panel value="wiki" :label="t('knowledge.tabs.wiki')">
           <div class="tab-body"><WikiBrowser :key="kbId" :kb-id="kbId" /></div>
+        </t-tab-panel>
+        <t-tab-panel value="connectors" :label="t('knowledge.tabs.connectors')">
+          <div class="tab-body"><ConnectorManagerView :key="kbId" :kb-id="kbId" /></div>
         </t-tab-panel>
         <t-tab-panel value="settings" :label="t('knowledge.tabs.settings')">
           <div class="tab-body">
