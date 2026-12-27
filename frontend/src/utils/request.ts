@@ -121,7 +121,7 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   try {
     body = (await res.json()) as ApiResponse<T>;
   } catch {
-    /* handled below */
+    /* 在下方统一处理 */
   }
   if (!res.ok) throw new ApiError(res.status, errorMessage(body, res.status));
   if (!body || typeof body.code !== "number") {

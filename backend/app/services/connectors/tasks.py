@@ -67,7 +67,7 @@ def sync_connector_task(
                 "failed_count": finished_job.failed_count,
             }
         except ConnectorBusyError as exc:
-            logger.info("Connector %s sync skipped because busy: %s", connector_id, exc)
+            logger.info("连接器 %s 繁忙，跳过本次同步：%s", connector_id, exc)
             if job is not None and job.status == "pending":
                 job.status = "failed"
                 job.error_message = str(exc)
@@ -76,7 +76,7 @@ def sync_connector_task(
             return {"connector_id": connector_id, "job_id": job_id, "status": "busy"}
         except Exception as exc:
             logger.warning(
-                "Connector sync task failed for kb=%s connector=%s: %s",
+                "连接器同步任务失败 kb=%s connector=%s: %s",
                 knowledge_base_id,
                 connector_id,
                 exc,
@@ -133,7 +133,7 @@ def dispatch_scheduled_connector_syncs(now_iso: str | None = None) -> dict[str, 
                     skipped += 1
                     continue
             except ValueError:
-                logger.warning("Invalid cron_expr on connector=%s: %s", conn.id, expr)
+                logger.warning("连接器 cron_expr 无效 connector=%s: %s", conn.id, expr)
                 skipped += 1
                 continue
 
@@ -187,7 +187,7 @@ def dispatch_scheduled_connector_syncs(now_iso: str | None = None) -> dict[str, 
                 job.finished_at = datetime.now(UTC)
                 session.commit()
                 logger.warning(
-                    "Failed dispatching scheduled sync for connector=%s: %s", conn.id, exc
+                    "派发连接器定时同步任务失败 connector=%s: %s", conn.id, exc
                 )
 
     return {"status": "ok", "dispatched": len(dispatched), "skipped": skipped}

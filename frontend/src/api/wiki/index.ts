@@ -1,5 +1,6 @@
 import { apiDelete, apiGet, apiPost, apiPut } from "@/utils/request";
 import type {
+  KbJobItem,
   WikiFolderItem,
   WikiGraphResponse,
   WikiLintHealth,
@@ -19,6 +20,9 @@ export interface WikiConfigState {
 
 export interface WikiIngestResult {
   status: string;
+  already_running?: boolean;
+  job_id?: string | null;
+  job?: KbJobItem;
   task_id?: string | null;
   created_pages?: number;
   updated_pages?: number;

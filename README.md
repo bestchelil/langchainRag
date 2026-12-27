@@ -1,398 +1,211 @@
-# 技术文档 RAG 系统（langchainRag）
+# langchainRag · 多知识库 RAG + Graph 知识平台
 
-> 面向技术文档的知识库问答系统。文档上传、切片入库（Milvus）、检索问答（RAG）主链路已全部打通，提供 JWT/RBAC 鉴权与 Web 前端（登录 / 文档管理 / 分块看板 / 智能问答）。
+> 参考腾讯开源 [WeKnora](https://github.com/Tencent/WeKnora) 架构思想，基于 **Python / FastAPI / Vue 3** 独立设计实现的多知识库智能问答与知识管理平台。  
+> 核心链路覆盖：**独立多引擎文档解析 → 异步增量入库与任务进度追踪 → 多路混合检索 + 精排 + 澄清门控 → 流式 RAG / ReAct Agent → 双后端 GraphRAG（MySQL / Neo4j）→ Auto-Wiki 自动维基 → 外部连接器 / MCP / IM 渠道接入**。
 
 ---
 
-## 1. 项目现状
+## 一、核心能力一览
 
-| 能力 | 状态 | 说明 |
+| 模块 | 状态 | 核心实现亮点 |
 | --- | --- | --- |
-| 文档上传与管理 | ✅ 已实现 | 扩展名/大小校验、落盘、写入 MySQL，软删 + 墓碑清扫 + 对账 |
-| 鉴权与权限 | ✅ 已实现 | JWT 登录 + RBAC（`admin` / `uploader` / `viewer`） |
-| 文档切分 | ✅ 已实现 | 中文结构感知切片，写入 `chunk_count`，状态机 `pending → ready/failed` |
-| 向量化与 Milvus | ✅ 已实现 | bge-m3 embedding + Milvus 入库 / 检索 |
-| 检索问答（RAG）接口 | ✅ 已实现 | `POST /api/ask`（检索 + 生成 + 引用来源） |
-| 可观测性 | ✅ 已实现 | health / metrics / 限流 / 审计 / request-id / 优雅停机 |
-| Web 前端 | ✅ 已实现 | 登录 / 文档管理 / 分块看板 / 智能问答（Vue 3） |
+| **认证与权限隔离** | ✅ 已完成 | Argon2id 密码哈希、带 `exp` 与 `sub_type` 的 JWT、多租户隔离 + 知识库级 RBAC（`owner` / `editor` / `viewer`） |
+| **独立文档解析（`docparser`）** | ✅ 已完成 | 独立 gRPC `docreader` 服务 + 多引擎路由与本地兜底 + 文件安全嗅探 + HTML 表格规范化 |
+| **异步增量入库与进度追踪** | ✅ 已完成 | 父子分块（小段召回 / 大段展开）、低信息/目录噪声过滤、generation 原子切换、MySQL 独立连接互斥锁、统一 `kb_job` 进度条（支持安全取消与断点续传） |
+| **混合检索与 RAG 问答** | ✅ 已完成 | Dense + BM25（`jieba`）双路召回 → **SQL 权威回表校验（防幽灵/越权切片）** → RRF 融合 → Cross-Encoder / 词级 MMR 重排 → 双轨预算分配 → 分层澄清门控 → SSE 真流式输出 |
+| **ReAct 原生 Tool Calling Agent** | ✅ 已完成 | 多步循环推理、步数熔断、非法工具调用自修复、只读工具限权、Docker 无网只读 Python 沙箱、受控降级（`retrieval_only` / `failed`） |
+| **GraphRAG 知识图谱** | ✅ 已完成 | 单阶段/两阶段实体关系抽取、分块级检查点断点续传、多账号 LLM 端点池与指数退避冷却、**MySQL / Neo4j + APOC 双后端统一经 `get_graph_store()` 切换**、交互式图谱画布 |
+| **Auto-Wiki 自动知识维基** | ✅ 已完成 | 两阶段生成、逐页提交断点续传、单遍非重叠词边界 `[[双链]]` 替换、断链/坏链/截断 JSON/孤儿页 Lint 健康检查 |
+| **外部数据源 Connectors** | ✅ 已完成 | Local Dir（沙箱白名单）、Web Crawl（SSRF + DNS 解析 IP 校验）、S3、Notion + Celery Beat Cron 定时同步 + **AES-256-GCM (`enc:v2:`)** 认证加密与脱敏（兼容旧版 `enc:v1:`） |
+| **MCP Server 与 IM Channels** | ✅ 已完成 | 独立只读 MCP JSON-RPC 2.0（Token 仅存 SHA-256 哈希）；飞书/钉钉/企业微信 Webhook 验签 + **Redis 跨副本 `SET NX EX` 防重放**（异常回退内存） |
+| **运维与可观测性** | ✅ 已完成 | `/health/live` · `/health/ready` · `/health/dependencies`、Prometheus `/metrics`（路由模板防高基数 + LLM 调用耗时埋点）、三方数据一致性对账（`reconcile_kb`）、Docker 开发/生产分离编排 |
 
-> 结论：RAG 主链路（上传 → 切片 → 向量化入库 → 检索问答）已完整可用，详见 `docs/` 目录下的实施与验收指南。
-
----
-
-## 2. 技术栈与选型
-
-| 组件 | 版本 | 用途 |
-| --- | --- | --- |
-| Python | >= 3.11 | 运行环境 |
-| FastAPI | >= 0.143 | Web 框架（含 `/docs` 自动接口文档） |
-| Uvicorn | >= 0.54 | ASGI 服务器 |
-| SQLAlchemy | == 2.1.1 | ORM（2.0 风格：`DeclarativeBase` + `Mapped`/`mapped_column`） |
-| PyMySQL | >= 1.1 | MySQL 驱动 |
-| Pydantic | >= 2.14 | 数据校验与序列化 |
-| pydantic-settings | >= 2.16 | 配置加载（`.env`） |
-| LangChain / langchain-core | >= 1.4 | 大模型接入抽象 |
-| langchain-openai | >= 1.7 | 通过 OpenAI 兼容协议接入 DeepSeek |
-| python-multipart | >= 0.0.20 | 表单/文件上传解析 |
-| uv | — | 包管理与虚拟环境（`uv.lock` 锁定依赖） |
-
-选型要点：
-
-- **DeepSeek 接入方式**：不走独立 SDK，而是复用 `langchain-openai` 的 `init_chat_model`，把 `base_url` 指到 `https://api.deepseek.com`（OpenAI 兼容协议），统一走 LangChain 的 `BaseChatModel` 抽象。
-- **数据层**：采用 SQLAlchemy 2.0 声明式 + 类型化映射（`Mapped[...]`），配合 `pyright` 做静态类型检查。
+> 初学者想用大白话快速看懂项目？直接读 [docs/03-学习指南/01-零基础看懂这个项目（大白话总览）.md](./docs/03-学习指南/01-零基础看懂这个项目（大白话总览）.md) 和 [02-动手学与面试通关路线.md](./docs/03-学习指南/02-动手学与面试通关路线.md)。
 
 ---
 
-## 3. 目录结构
+## 二、系统架构总览
 
+```mermaid
+flowchart LR
+    UI["Vue 3 前端 (TDesign + Vite)"] --> API["FastAPI 应用 (64 路径 / 83 操作 / JWT + RBAC)"]
+    API --> MySQL["MySQL 8.0 (业务/图谱/Wiki/任务账本)"]
+    API --> Milvus["Milvus 2.5+ (Dense + BM25 混合检索)"]
+    API --> Redis["Redis 7 (Celery 队列 + 防重放)"]
+    API --> DocReader["docreader gRPC (独立文档解析)"]
+    Redis --> Worker["Celery Worker (入库/图谱/Wiki/同步)"]
+    Redis --> Beat["Celery Beat (Cron 定时调度)"]
+    Worker --> MySQL
+    Worker --> Milvus
+    Worker --> DocReader
+    API -.-> Neo4j["Neo4j + APOC (可选图谱后端)"]
+    Worker -.-> Neo4j
 ```
+
+核心工程设计原则：
+- **Ports & Adapters 解耦**：`backend/app/core/ports.py` 以 `Protocol` 抽象 Embedding、VectorStore、Reranker、LLMProvider、ToolCallingLLMProvider 与 GraphStore，测试与替换实现零入侵。
+- **单一事实源配置**：`backend/app/config.py` 基于 `pydantic-settings` 并开启 `extra="forbid"`，拼写错误启动即暴露。
+- **安全边界默认闭合**：所有外部回调、爬虫、本地路径、代码沙箱、MCP Token 与数据库密文均具备独立防线。
+
+---
+
+## 三、目录结构
+
+```text
 langchainRag/
-├── main.py                       # 入口：create_app() + uvicorn 启动（0.0.0.0:8000，reload=True）
-├── pyproject.toml                # 项目元数据、依赖、pyright 配置
-├── uv.lock                       # uv 锁文件
-├── .gitignore
+├── main.py                      # FastAPI 服务入口（create_app() + uvicorn）
+├── pyproject.toml               # Python 依赖、ruff / pyrefly / pytest 配置
+├── uv.lock                      # 锁定依赖版本
+├── alembic.ini                  # Alembic 迁移配置（注释保留 ASCII，兼容 Windows GBK locale）
+├── docker-compose.yml           # 本地开发全栈编排（挂载源码便于热调试）
+├── docker-compose.prod.yml      # 生产环境覆盖编排（不可变镜像 + 强密钥校验）
+├── .env.example                 # 根目录 Docker Compose 环境变量模板
+├── migrations/                  # 8 次 Alembic 数据库表结构迁移（单头 e9f1b2c3d406）
 ├── backend/
-│   ├── .env                      # 环境配置（含密钥，已 gitignore，不入库）
-│   ├── .env.example              # 环境配置模板（占位 Key）
+│   ├── .env.example             # 后端业务环境变量完整模板
+│   ├── Dockerfile               # 后端镜像构建（api / worker / beat / docreader 共用）
 │   ├── app/
-│   │   ├── config.py             # Settings（pydantic-settings）+ get_settings 缓存
-│   │   ├── factory.py            # create_app() 应用工厂
-│   │   ├── schema.py             # Pydantic 输出模型（APIModel/ORMModel 基类）
-│   │   ├── api/
-│   │   │   └── documents.py      # 文档上传/列表路由
+│   │   ├── config.py            # 全局配置单例 Settings
+│   │   ├── factory.py           # FastAPI 应用工厂（路由/中间件/限流/异常）
+│   │   ├── security.py          # Argon2id / JWT / 多租户 & 知识库级 RBAC
+│   │   ├── api/                 # 9 组业务路由模块 + 健康检查 / 指标接口
+│   │   ├── core/                # ports、celery_app、health、observability、retry、shutdown、telemetry
 │   │   └── services/
-│   │       ├── documents_service.py  # 上传落盘 + 入库业务逻辑
-│   │       └── model_factory.py      # DeepSeek 模型创建封装
-│   ├── db/
-│   │   ├── base.py               # DeclarativeBase 基类
-│   │   ├── models.py             # PolicyDocument 等 ORM 模型
-│   │   └── session.py            # get_engine / get_session_factory（懒加载）+ get_db 依赖
-│   ├── data/
-│   │   └── upload/               # 上传文件落盘目录（已 gitignore）
-│   └── scripts/                  # 维护脚本
-│       ├── init_db.py            # 建表
-│       ├── db_check.py           # 数据库连接 + 建表体检
-│       ├── check_model.py        # 冒烟测试 DeepSeek 调用
-│       └── documents_check.py    # 文档模块诊断（路由/表/行/schema）
-├── docs/
-│   └── fix-guide.md              # 后端缺陷修复手册（功能类已按手册落地）
-├── tests/
-│   ├── test_config.py            # 配置加载验证（不读真实 .env，不需真实 Key）
-│   ├── test_documents_api.py     # 接口自动化测试（SQLite 内存库）
-│   ├── test_model_factory.py     # 模型工厂单测（不发起网络请求）
-└── sample_data/
-    └── fake.pdf                  # 上传接口的示例文档
+│   │       ├── chunker.py       # 父子分块与低信息/目录噪声过滤
+│   │       ├── kb_pipeline.py   # 异步入库、generation 切换与互斥锁
+│   │       ├── knowledge_vector.py # 向量写入与 SQL 权威回表校验
+│   │       ├── reranker.py      # 外部 Cross-Encoder + 本地词级 MMR 精排
+│   │       ├── llm_pool.py      # 多账号端点池、最少在途调度与指数退避冷却
+│   │       ├── jobs.py          # 统一异步任务进度跟踪与安全取消
+│   │       ├── reconcile.py     # MySQL / Milvus / 本地资产三方对账
+│   │       ├── retrieval/       # 多路混合检索、父块展开与双轨预算分配
+│   │       ├── qa/              # 流式 RAG 编排、LLM 适配器（含指标埋点）、分层澄清门控
+│   │       ├── agent/           # ReAct Agent 执行器、只读工具与 Docker 沙箱
+│   │       ├── graph_rag/       # 图谱抽取、检查点续跑、MySQL/Neo4j 双后端与统一工厂
+│   │       ├── wiki/            # Auto-Wiki 生成、双链替换与 Lint 体检
+│   │       ├── connectors/      # 本地目录/网页/S3/Notion 同步、AES-256-GCM 加密与 SSRF 防护
+│   │       ├── mcp/             # MCP Server 只读工具与 Token 哈希鉴权
+│   │       └── channels/        # 飞书/钉钉/企业微信验签与 Redis 防重放
+│   ├── docparser/               # 独立文档解析组件与 gRPC 服务端
+│   ├── proto/docreader/         # docreader gRPC proto 定义与生成代码
+│   ├── db/                      # SQLAlchemy 2.0 ORM 模型定义
+│   └── scripts/                 # 建用户、体检、对账与端到端冒烟脚本
+├── frontend/                    # Vue 3 + TypeScript + TDesign 前端与 Nginx Dockerfile
+├── eval/                        # RAG 检索质量量化评测脚本与样例黄金集
+├── tests/                       # 35 个自动化测试文件（内存 SQLite + Fake/Mock 隔离）
+└── docs/
+    ├── 01-架构设计/             # 总体架构、数据模型与路线图
+    ├── 02-模块开发设计/         # Phase 0-5 及二期 Ext-1~Ext-7 详细设计
+    └── 03-学习指南/             # 零基础大白话总览与 7 天读懂/面试通关路线
 ```
 
 ---
 
-## 4. 环境要求
+## 四、快速启动
 
-> 当前开发与交付流程见 [部署与复验指南](docs/01-基础链路与运维/14-部署与复验指南.md)。下方历史示例中的业务名称不限定知识库领域，正式部署必须采用本节后的迁移及 worker 步骤。
+### 方式 A：Docker Compose 一键全栈启动（推荐）
 
-- Python >= 3.11
-- [uv](https://docs.astral.sh/uv/)（项目用 uv 管理依赖与虚拟环境）
-- MySQL 8.0、Redis、支持 BM25 Function 的 Milvus standalone 2.5+（含其 etcd / MinIO 依赖）
-- Node.js 22+ 与 npm（前端构建），可访问的 chat / embedding 模型服务
-- Celery worker；仅启动 API 无法自动完成上传后的分块与索引
-
----
-
-## 5. 快速开始
-
-### 5.1 安装依赖
+**开发环境**：
 
 ```powershell
+Copy-Item backend\.env.example backend\.env   # 填入模型与向量服务 Key
+docker compose up -d --build
+```
+
+- 前端入口：`http://127.0.0.1`
+- 后端 API / Swagger：`http://127.0.0.1:8000/docs`
+- 可选启用 Neo4j：`docker compose --profile neo4j up -d`（同时设 `NEO4J_ENABLE=true`）
+
+**生产环境**（移除源码挂载，强制要求注入强密码，关闭数据库/Redis/Milvus/gRPC 公网端口）：
+
+```powershell
+Copy-Item .env.example .env                   # 修改强密码
+Copy-Item backend\.env.example backend\.env   # 填入生产密钥与模型配置
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+```
+
+### 方式 B：本地源码开发
+
+环境要求：Python >= 3.11、`uv`、Node.js 22+、MySQL 8.0、Redis 7、Milvus standalone 2.5+。
+
+```powershell
+# 1. 安装依赖并初始化数据库
 uv sync --locked
-```
-
-会基于 `uv.lock` 在 `.venv` 中创建虚拟环境并安装依赖。
-
-### 5.2 配置环境变量
-
-复制 `backend/.env.example` 为 `backend/.env` 并按需修改：
-
-```powershell
 Copy-Item backend\.env.example backend\.env
-```
-
-```ini
-# DeepSeek 模型
-DEEPSEEK_API_KEY=sk-xxx
-DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-v4-flash
-DEEPSEEK_TEMPERATURE=0.7
-
-# 数据库（MySQL）
-DATABASE_URL=mysql+pymysql://root:password@127.0.0.1:3306/gov_rag?charset=utf8mb4
-
-# 上传
-UPLOAD_PATH=data/upload
-MAX_UPLOAD_SIZE=20
-```
-
-配置项说明见 §6。
-
-### 5.3 初始化数据库
-
-```powershell
 uv run alembic upgrade head
-```
+uv run python -m backend.scripts.create_user
 
-使用 Alembic 创建并升级所有表。已有数据库先备份并检查 `uv run alembic current`；禁止对已有表直接 `stamp head` 跳过实际迁移。`db_check` 仅用于连接诊断，其 `create_all` 不能升级既有列结构。
-
-### 5.4 启动服务
-
-```powershell
+# 2. 启动 API、Celery Worker、Celery Beat（三个终端）
 uv run python main.py
-```
-
-服务监听 `http://127.0.0.1:8000`，接口文档在 `http://127.0.0.1:8000/docs`。另外两个终端分别运行：
-
-```powershell
-# Windows 使用 solo；Linux 可采用 prefork
 uv run celery -A backend.app.core.celery_app:celery_app worker --pool=solo --loglevel=INFO
+uv run celery -A backend.app.core.celery_app:celery_app beat --loglevel=INFO
 
-# 在 frontend 目录
+# 3. 启动前端
+Set-Location frontend
 npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-访问 Vite 输出的地址（通常为 `http://127.0.0.1:5173`），开发代理将 `/api` 转发至 8000。文档、分块和问答接口均需登录，首次部署先创建用户。生产环境必须构建前端并配置同源反向代理，API 不直接托管前端静态文件。
+---
 
-### 5.5 冒烟验证
+## 五、质量门禁与测试
+
+所有自动化测试均采用内存 SQLite + Fake/Mock 隔离，不依赖真实 MySQL、Milvus 或付费 API Key：
 
 ```powershell
-# 验证 DeepSeek 调用是否通（会消耗少量 API 额度）
-uv run python -m backend.scripts.check_model
+# 后端代码规范、静态类型与测试覆盖率
+uv run ruff check .
+uv run pyrefly check
+uv run pytest --cov --cov-report=term-missing
 
-# 跑测试（不需要 MySQL、不需要真实 Key）
-uv run pytest --cov=backend --cov-report=term-missing
-
-# 手工上传示例文件
-.\tests\manual_upload.ps1 -Topic "人才政策" -EffectiveDate 2026-01-01
+# 前端回归测试与类型/构建检查
+Set-Location frontend
+node --test acceptance.test.mjs
+npm run build
 ```
 
 ---
 
-## 6. 配置说明
+## 六、RAG 检索量化评测（`eval/`）
 
-`Settings`（`backend/app/config.py`）通过 `pydantic-settings` 从 `backend/.env` 读取，`extra="forbid"`（未知字段会启动报错，防止拼写错误被静默忽略），`get_settings()` 用 `lru_cache` 缓存单例。
+提供可复现的 **HitRate@K、Recall@K、MRR、NDCG@K** 评测脚本，详见 [eval/README.md](./eval/README.md)：
 
-| 配置项 | 类型 | 必填 | 默认值 | 说明 |
+```powershell
+# 离线确定性回归（概念余弦模拟语义 + 项目真实 tokenize_zh/BM25/RRF/MMR）
+uv run python -m eval.run_eval --top-k 3
+
+# 线上真实知识库评测
+uv run python -m eval.run_eval --live --kb-id <KB_ID> --dataset eval/my_golden.json --top-k 5
+```
+
+在内置离线样例集（包含零字面重叠改写与精确十六进制/宏名查询）上的实测结果（`top_k=3`，仅验证多路融合编排逻辑，不代表真实线上模型得分）：
+
+| 策略 | HitRate@3 | Recall@3 | MRR | NDCG@3 |
 | --- | --- | --- | --- | --- |
-| `DEEPSEEK_API_KEY` | str | ✅ | — | DeepSeek API Key |
-| `DEEPSEEK_BASE_URL` | str | ❌ | `https://api.deepseek.com` | 模型服务地址 |
-| `DEEPSEEK_MODEL` | str | ❌ | `deepseek-v4-flash` | 使用的模型名 |
-| `DEEPSEEK_TEMPERATURE` | float | ❌ | `0.7` | 模型温度（`create_model` 未显式传参时生效） |
-| `DATABASE_URL` | str | ✅ | — | SQLAlchemy 连接串，须以 `mysql+` 开头 |
-| `APP_NAME` | str | ❌ | `技术文档RAG系统` | 应用名（用于 OpenAPI 标题） |
-| `DEBUG` | bool | ❌ | `True` | 调试开关 |
-| `API_PREFIX` | str | ❌ | `/api` | 路由前缀 |
-| `UPLOAD_PATH` | Path | ❌ | `backend/data/upload` | 上传文件落盘目录（相对路径自动锚定到 `backend/`） |
-| `MAX_UPLOAD_SIZE` | int | ❌ | `20` | 上传大小上限（MB） |
+| `dense_only` | 0.7000 | 0.7000 | 0.7000 | 0.7000 |
+| `sparse_only` | 0.7000 | 0.7000 | 0.6500 | 0.6631 |
+| `hybrid_rrf` | 1.0000 | 1.0000 | 0.9500 | 0.9631 |
+| `hybrid_rrf_mmr` | 1.0000 | 1.0000 | 0.9500 | 0.9631 |
 
 ---
 
-## 7. 架构设计
+## 七、Git 上传安全须知（不要提交到云端）
 
-采用典型的分层结构：**路由（api）→ 服务（services）→ 数据（db）**，并通过应用工厂组织。
+仓库 `.gitignore` 已默认排除以下内容，推送前请务必确认未通过 `git add -f` 误提交：
 
-```
-HTTP 请求
-   │
-   ▼
-api/documents.py        路由层：参数校验、异常转 HTTP 状态码、依赖注入 session
-   │
-   ▼
-services/documents_service.py   业务层：扩展名/大小校验、落盘、建 ORM 对象、commit
-services/model_factory.py       模型层：创建 DeepSeek 模型
-   │
-   ▼
-db/models.py            数据模型（PolicyDocument）
-db/session.py           引擎 / 会话工厂 / get_db 依赖
-```
+| 类别 | 典型路径 / 文件 | 原因 |
+| --- | --- | --- |
+| **密钥与环境配置** | `.env`、`backend/.env`、`.env.*`、`*.env`、`*.pem`、`*.key`、`*.p12`、`*.pfx` | 含 API Key、数据库密码、JWT 密钥与加密主密钥（仅提交 `.env.example` 与 `backend/.env.example` 模板） |
+| **业务数据与本地库** | `backend/data/upload/`、`backend/data/kb_assets/`、`backend/data/_graph_checkpoints/`、`backend/data/input/`、`milvus.db*`、`*.db`、`*.sqlite*` | 用户上传原文、切图资产、断点文件与本地向量/关系数据库，体积大且含敏感业务数据 |
+| **运行时缓存与日志** | `jieba.cache`、`celerybeat-schedule*`、`*.log`、`__pycache__/`、`*.py[cod]`、`.coverage`、`htmlcov/`、`eval/report*.json` | 可自动重新生成或属于本地运行痕迹 |
+| **依赖、构建与临时产物** | `.venv/`、`node_modules/`、`frontend/dist/`、`frontend/.vite-tmp/`、`dist/`、`build/`、`.npm-cache/`、`.pnpm-store/`、`.ruff_cache/`、`.pytest_cache/`、`.mypy_cache/`、`.pyright/`、`pytest-of-*/`、`tests/.tmp/` | 体积庞大且依赖平台环境，应通过 `uv.lock` 与 `frontend/package-lock.json` 还原 |
+| **编辑器与恢复记录** | `.idea/`、`.acl-recovery/`、`pdf_analysis/acceptance/reset_backups/` | 个人 IDE 配置与本地恢复元数据 |
 
-关键设计点：
-
-1. **应用工厂**（`factory.py`）：`create_app()` 统一构造 FastAPI 实例、注册路由、定义根路由，`main.py` 只负责启动，避免「导入即起服务」。
-2. **配置单例**（`config.py`）：`get_settings()` 用 `lru_cache` 缓存，全局只读一份配置。
-3. **数据库会话**（`session.py`）：`get_engine` / `get_session_factory` 用 `lru_cache` 懒加载（导入不再连库），`get_db` 作为 FastAPI 依赖为每个请求创建独立 `Session`，请求结束自动关闭；引擎配置了 `pool_pre_ping=True`、`pool_recycle=3600`，MySQL 连接会 `SET time_zone='+00:00'` 使 `func.now()` 落在 UTC。
-4. **ORM → Schema 映射**（`schema.py`）：`DocumentOut` 通过 `from_attributes=True` 直接从 ORM 对象序列化，路由 `response_model` 统一约束输出结构。
-5. **异步与同步边界**：上传端点声明为普通 `def`，Starlette 自动把落盘 / `commit` / `refresh` 这些阻塞调用丢进线程池，避免阻塞事件循环。
+> 推送前建议执行一次自检：`git status --short` 确认无 `.env` / 数据目录 / 缓存文件；并注意 `alembic.ini` 需保持纯 ASCII（Alembic 在中文 Windows 上默认按 `gbk` 读取该文件）。
 
 ---
 
-## 8. 数据模型
+## 八、参考与致谢
 
-表 `policy_document`（`backend/db/models.py`）：
-
-| 字段 | 类型 | 约束 | 说明 |
-| --- | --- | --- | --- |
-| `id` | String(36) | PK | UUID，`new_id()` 生成 |
-| `filename` | String(255) | — | 原始文件名 |
-| `stored_path` | String(500) | — | 落盘后的存储路径（绝对路径） |
-| `content_type` | String(100) | — | 上传的 MIME 类型 |
-| `topic` | String(100) | 索引 | 政策主题（如「人才政策」） |
-| `effective_date` | Date | 索引 | 生效日期，可空 |
-| `status` | Enum | 索引，默认 `pending` | `pending` / `ready` / `failed` |
-| `error_message` | Text | — | 失败原因，可空 |
-| `chunk_count` | Integer | 默认 0 | 切分后的分块数 |
-| `index_version` | Integer | 默认 1 | 索引版本号 |
-| `created_at` / `updated_at` | DateTime | `server_default=func.now()` | `TimestampMixin` 提供 |
-
-状态枚举（`DocumentStatus`）：`pending` → `ready` / `failed`。目前**只有 `pending` 会被写入**，`ready`/`failed` 尚无产生路径（见 §11）。
-
----
-
-## 9. 接口文档
-
-服务启动后可直接访问 `/docs` 查看 Swagger UI。当前注册的路由：
-
-### 9.1 健康/根路由
-
-```
-GET /
-```
-
-返回：
-
-```json
-{ "name": "技术文档RAG", "docs": "/docs", "message": "服务已启动" }
-```
-
-### 9.2 上传文档
-
-```
-POST /api/documents
-Content-Type: multipart/form-data
-```
-
-| 表单字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `file` | file | ✅ | 支持 `txt` / `pdf` / `doc` / `docx` |
-| `topic` | string | ❌ | 政策主题（≤100 字符） |
-| `effective_date` | date | ❌ | 生效日期，格式 `YYYY-MM-DD` |
-
-成功返回 `200`，body 为 `DocumentOut`：
-
-```json
-{
-  "id": "5f2b...",
-  "filename": "fake.pdf",
-  "content_type": "application/pdf",
-  "topic": "技术文档",
-  "effective_date": "2026-01-01",
-  "status": "pending",
-  "error_message": null,
-  "chunk_count": 0,
-  "index_version": 1,
-  "created_at": "2026-10-22T13:00:00"
-}
-```
-
-错误语义：扩展名不支持 / 无扩展名 / `topic` 超长 → `400`；文件超大小上限 → `413`；`limit/offset` 越界 → `422`。
-
-### 9.3 文档列表
-
-```
-GET /api/documents
-```
-
-查询参数：
-
-| 参数 | 类型 | 默认 | 约束 |
-| --- | --- | --- | --- |
-| `limit` | int | `50` | `1 ≤ limit ≤ 200` |
-| `offset` | int | `0` | `offset ≥ 0` |
-
-返回 `list[DocumentOut]`，按 `created_at` 倒序、`id` 倒序（同秒数据也有确定顺序），支持分页。
-
-### 9.4 检索问答（RAG）
-
-```
-POST /api/ask
-Content-Type: application/json
-Authorization: Bearer <token>
-```
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `question` | string | ✅ | 用户问题（≤2000 字符） |
-| `top_k` | int | ❌ | 召回分块数，默认 `5`，范围 `1–20` |
-
-返回 `ApiResponse<AskResponse>`：
-
-```json
-{
-  "code": 0,
-  "message": "success",
-  "data": {
-    "answer": "根据《高校毕业生落户实施细则》……",
-    "sources": [
-      {
-        "document_id": "5f2b...",
-        "seq": 3,
-        "content": "……",
-        "score": 0.87,
-        "filename": "落户政策.txt",
-        "topic": "人才政策"
-      }
-    ]
-  }
-}
-```
-
-语义：从 Milvus 召回最相关的 `top_k` 个分块，组装提示词后交由 DeepSeek 生成回答，`sources` 为引用来源（`score` 为余弦相似度，越大越相关）。召回为空仍返回 `200`，模型会说明知识库无相关信息。
-
----
-
-## 10. 测试
-
-测试策略：**接口测试不依赖 MySQL、不消耗真实 API Key**——用内存 SQLite + `StaticPool` 建表，通过 monkey-patch 替换 `documents_service.get_settings`，再借助 FastAPI `TestClient` + `dependency_overrides` 覆盖 `get_db`。
-
-```powershell
-uv run pytest --cov=backend --cov-report=term-missing
-```
-
-测试覆盖上传校验、鉴权与角色、分页、落盘失败、模型与问答、来源元信息、检索及索引恢复；具体数量与通过情况以当前运行输出为准。质量门禁同时运行 `uv run ruff check .` 和 `uv run pyrefly check`，前端运行 `npm run build`。
-
-> `tests/test_database.py` 已删除——「连真实 MySQL + create_all」属于环境体检，不是自动化测试，由 `backend/scripts/db_check.py` 替代。
-
----
-
-## 11. 已知问题与待办
-
-早期功能类与安全类缺陷（零认证、无审计、无删除、无去重、切片/向量化/问答未接入等）已在后续迭代落地，详见 `docs/` 目录实施指南。当前待改进：
-
-| 问题 | 说明 |
-| --- | --- |
-| 检索并发 | `search_chunks` 的 embedding + Milvus 检索为同步阻塞，高并发下建议用 `run_in_threadpool` 隔离 |
-| 上下文长度 | 问答提示词对召回上下文有截断，超长文档多路召回可进一步优化 |
-| 生产部署 | 业务准确率、并发容量和备份恢复需结合目标环境专项验收 |
-
----
-
-## 12. 开发规范
-
-本项目目前的代码风格约定（从现有代码归纳）：
-
-- **类型标注**：全面使用类型注解（含 `Mapped[...]`、`str | None` 等 3.10+ 语法），配 `pyright` 静态检查。
-- **中文注释**：关键设计决策、非显而易见的逻辑用中文注释说明（如 `config.py`、`schema.py`、`tests/` 中的 monkey-patch 步骤）。
-- **依赖注入**：数据库会话通过 FastAPI `Depends(get_db)` 注入，不在路由内自建会话。
-- **配置集中**：所有环境相关配置集中在 `Settings`，业务代码通过 `get_settings()` 获取，不散落硬编码。
-- **枚举优先**：状态用 `str, enum.Enum` 定义（`DocumentStatus`），避免魔法字符串。
-- **测试隔离**：单测不碰真实外部依赖（MySQL / 真实 API），用内存库 + monkey-patch 隔离。
-- **维护脚本**：诊断类逻辑放 `backend/scripts/`，与业务代码分离，用 `python -m` 方式运行。
-
----
-
-## 13. 后续规划（Roadmap）
-
-主链路（鉴权 → 切片 → 向量化入库 → 检索问答 → 前端）已全部打通，后续按优先级：
-
-1. **数据运维**：使用现有 Alembic 迁移链升级结构，完善源文件与索引备份恢复演练。
-2. **检索质量**：调优 embedding 与召回策略（多路召回、重排、上下文窗口）。
-3. **性能与并发**：把同步的 embedding/检索改到线程池，引入缓存。
-4. **前端体验**：问答流式输出、引用跳转、文档管理增强。
-5. **生产化**：容器化部署、监控告警、密钥管理收敛。
+- 系统整体分层与知识图谱/Auto-Wiki/docreader 思路参考腾讯开源项目 [WeKnora](https://github.com/Tencent/WeKnora)，后端与前端均为 Python / FastAPI / Vue 3 独立实现。
+- 详细架构演进与踩坑复盘见 [docs/README.md](./docs/README.md)。

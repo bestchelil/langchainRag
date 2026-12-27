@@ -15,13 +15,18 @@ defineProps<{ content: string }>();
 }
 .user-bubble {
   max-width: min(680px, 84%);
-  padding: 10px 15px;
-  border-radius: 14px 14px 4px 14px;
-  background: var(--td-brand-color);
-  color: #fff;
+  padding: 11px 16px;
+  background: var(--rh-ink);
+  color: var(--rh-ink-inverse);
+  box-shadow: var(--td-shadow-1);
   font-size: 14px;
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+:root[theme-mode="dark"] .user-bubble {
+  background: #1d1e20;
+  color: #f2f0eb;
+  border: 1px solid rgba(255, 123, 0, 0.35);
 }
 </style>

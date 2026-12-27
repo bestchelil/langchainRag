@@ -20,7 +20,7 @@ HTTP_REQUEST_DURATION = Histogram(
     "http_request_duration_seconds", "HTTP 请求耗时（秒）", ["method", "path"]
 )
 
-# LLM 指标：预留给后续 RAG 调用埋点（阶段 3），当前未接线。
+# LLM 指标：已在 qa/llm_adapter.py 的 LangChainLLMProvider 中接入埋点。
 LLM_CALLS_TOTAL = Counter("llm_calls_total", "LLM 调用总数", ["model", "status"])
 LLM_CALL_DURATION = Histogram(
     "llm_call_duration_seconds", "LLM 调用耗时（秒）", ["model"]
@@ -52,7 +52,8 @@ class MetricsMiddleware:
         finally:
             duration = time.perf_counter() - start
             method = scope.get("method", "")
-            path = scope.get("path", "")
+            route = scope.get("route")
+            path = getattr(route, "path", None) or scope.get("path", "")
             HTTP_REQUESTS_TOTAL.labels(
                 method=method, path=path, status=str(status_code)
             ).inc()

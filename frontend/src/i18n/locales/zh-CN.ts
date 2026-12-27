@@ -34,7 +34,7 @@ export default {
   },
   auth: {
     title: "登录工作台",
-    subtitle: "使用您的账号访问技术文档知识库与智能推理工作台",
+    subtitle: "使用账号进入多知识库检索、图谱与智能问答空间",
     username: "用户名",
     usernamePlaceholder: "请输入用户名",
     password: "密码",
@@ -45,10 +45,8 @@ export default {
   },
   knowledge: {
     title: "知识库",
-    subtitle: "统一管理隔离知识库、文档解析、分块索引、自维护 Wiki、知识图谱与外部数据源",
+    subtitle: "集中管理多业务文档解析、分块索引、知识图谱、自动 Wiki 与外部数据源",
     create: "新建知识库",
-    defaultLegacyName: "全局默认文档库（主 RAG 链路）",
-    defaultLegacyDesc: "对应后端 /api/documents 与 /api/chunks 共享索引链路，支持 PDF/DOCX/TXT 批量上传、Celery 异步入库与混合检索问答。",
     tabs: {
       documents: "文档与来源",
       chunks: "分块与检索",
@@ -60,10 +58,10 @@ export default {
   },
   chat: {
     title: "智能对话",
-    newChatTitle: "有什么可以帮您？",
-    newChatSubtitle: "支持 ReAct 多步推理 Agent（SSE 流式思考与工具调用）及双路检索直答（RAG + 澄清门控）",
+    newChatTitle: "今天想从知识库查点什么？",
+    newChatSubtitle: "支持 RAG + 图谱融合直答（含引用溯源）与 ReAct 多步工具推理",
     modeReact: "ReAct Agent 推理",
-    modeAsk: "快速检索问答 (RAG)",
+    modeAsk: "RAG + Graph 问答",
     placeholder: "输入问题，Enter 发送，Shift+Enter 换行…",
     references: "引用来源与检索上下文",
     thinking: "推理过程",

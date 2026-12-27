@@ -11,6 +11,13 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import Settings, get_settings
 from backend.app.security import require_kb_role
+from backend.app.services.jobs import (
+    JobProgressReporter,
+    attach_celery_task_id,
+    create_kb_job,
+    find_active_kb_job,
+    serialize_kb_job,
+)
 from backend.app.services.wiki import (
     WikiBusyError,
     WikiConflictError,
@@ -547,7 +554,7 @@ def delete_wiki_folder_endpoint(
 def ingest_wiki_endpoint(
     knowledge_base_id: str,
     body: WikiIngestRequest,
-    _: Annotated[User, Depends(require_kb_role(KbRole.owner, KbRole.editor))],
+    user: Annotated[User, Depends(require_kb_role(KbRole.owner, KbRole.editor))],
     session: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
@@ -565,14 +572,54 @@ def ingest_wiki_endpoint(
 
     cfg = get_wiki_config(kb, settings)
     if body.async_process:
+        active = find_active_kb_job(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            job_type="wiki_ingest",
+        )
+        if active is not None:
+            return {
+                "status": "running",
+                "already_running": True,
+                "task_id": active.celery_task_id,
+                "job_id": active.id,
+                "job": serialize_kb_job(active),
+            }
+        single_source_id = (
+            body.source_ids[0] if body.source_ids and len(body.source_ids) == 1 else None
+        )
+        job = create_kb_job(
+            session,
+            knowledge_base_id=knowledge_base_id,
+            source_id=single_source_id,
+            job_type="wiki_ingest",
+            stage="queued",
+            message=(
+                "已加入 Auto-Wiki 增量刷新队列…"
+                if body.refresh_stale_only
+                else "已加入 Auto-Wiki 全量生成队列…"
+            ),
+            created_by=user.id,
+        )
+        session.commit()
         try:
             task = sync_kb_wiki_task.delay(
                 knowledge_base_id,
-                body.source_ids[0] if body.source_ids and len(body.source_ids) == 1 else None,
+                single_source_id,
                 body.refresh_stale_only,
+                job.id,
             )
-            return {"status": "queued", "task_id": getattr(task, "id", None)}
+            task_id = getattr(task, "id", None)
+            attach_celery_task_id(session, job.id, task_id)
+            session.refresh(job)
+            return {
+                "status": "queued",
+                "task_id": task_id,
+                "job_id": job.id,
+                "job": serialize_kb_job(job),
+            }
         except Exception as exc:
+            JobProgressReporter(job.id).fail(str(exc), message="异步队列不可用")
             raise HTTPException(status_code=503, detail=f"异步队列不可用: {exc}") from exc
 
     llm = build_wiki_llm(settings)
@@ -585,6 +632,8 @@ def ingest_wiki_endpoint(
             granularity=body.granularity or cfg["wiki_granularity"],
             language=body.language or cfg["wiki_language"],
             refresh_stale_only=body.refresh_stale_only,
+            concurrency=int(getattr(settings, "wiki_concurrency", 1)),
+            commit_per_page=True,
         )
     except WikiBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

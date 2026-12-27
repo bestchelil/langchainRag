@@ -1,4 +1,4 @@
-"""Tests for KB chunk_config validation/overrides, port contracts, and docparser wiring."""
+"""知识库 chunk_config 校验/覆盖、端口契约与 docparser 接线测试。"""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def test_patch_kb_chunk_config_validation_and_persistence(
     assert create_resp.status_code == 201
     kb_id = create_resp.json()["id"]
 
-    # Out-of-range parent_chunk_size (< 200) -> 422
+    # parent_chunk_size 越界（< 200）-> 422
     bad_range = client.patch(
         f"/api/knowledge-bases/{kb_id}",
         json={"chunk_config": {"parent_chunk_size": 100}},
@@ -44,7 +44,7 @@ def test_patch_kb_chunk_config_validation_and_persistence(
     )
     assert bad_relation.status_code == 422
 
-    # overlap >= size -> 422
+    # overlap >= size -> 422（重叠长度不能大于等于分块长度）
     bad_overlap = client.patch(
         f"/api/knowledge-bases/{kb_id}",
         json={"chunk_config": {"child_chunk_size": 100, "child_chunk_overlap": 100}},
@@ -52,7 +52,7 @@ def test_patch_kb_chunk_config_validation_and_persistence(
     )
     assert bad_overlap.status_code == 422
 
-    # Valid config persists cleanly
+    # 合法配置应正确持久化
     ok = client.patch(
         f"/api/knowledge-bases/{kb_id}",
         json={
@@ -101,7 +101,7 @@ def test_kb_chunk_config_overrides_global_settings(
     db_session.add_all([kb_small, kb_large])
     db_session.commit()
 
-    # Global settings intentionally keep large defaults while kb_small uses tiny sizes.
+    # 全局配置刻意保持较大默认值，而 kb_small 使用较小的分块尺寸。
     settings = make_test_settings(
         kb_asset_dir=tmp_path / "assets",
         docreader_engine="local",

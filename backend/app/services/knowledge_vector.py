@@ -1,11 +1,11 @@
-"""Isolated KB vector indexing and retrieval with KB/model/generation isolation."""
+"""隔离知识库向量索引与检索，强制按知识库/模型/代数进行隔离。"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select
@@ -22,7 +22,7 @@ VectorBackend = VectorStore
 
 
 class KnowledgeVectorError(RuntimeError):
-    """Indexing or retrieval could not be verified safely."""
+    """无法安全地验证索引或检索结果。"""
 
 
 @dataclass(frozen=True)
@@ -60,6 +60,24 @@ def _resolve_active_generation(
     return 1
 
 
+def _call_embed_documents(
+    embeddings: EmbeddingProvider,
+    emb_texts: Sequence[str],
+    on_progress: Callable[[str, int, int], None] | None,
+) -> Sequence[Sequence[float]]:
+    if on_progress is None:
+        return embeddings.embed_documents(emb_texts)
+    total = len(emb_texts)
+    cb = lambda done, count: on_progress("embedding", done, count)  # noqa: E731
+    try:
+        return embeddings.embed_documents(emb_texts, on_progress=cb)  # type: ignore[call-arg]
+    except TypeError:
+        # 兼容未实现 on_progress 关键字参数的测试桩或第三方 EmbeddingProvider
+        vectors = embeddings.embed_documents(emb_texts)
+        on_progress("embedding", total, total)
+        return vectors
+
+
 def _embed_and_upsert_rows(
     rows: Sequence[tuple[KnowledgeChunk, KnowledgeSource]],
     *,
@@ -71,13 +89,14 @@ def _embed_and_upsert_rows(
     auto_create_collection: bool,
     knowledge_base_id: str = "",
     source_id_for_cleanup: str | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> int:
-    """Embed rows, validate vectors before mutating Milvus, clean source if needed, and upsert."""
+    """向量化切片并在写入 Milvus 前校验向量，按需清理来源后执行 upsert。"""
     if not rows:
         return 0
 
     emb_texts = [_chunk_embedding_text(chunk, source) for chunk, source in rows]
-    vectors = embeddings.embed_documents(emb_texts)
+    vectors = _call_embed_documents(embeddings, emb_texts, on_progress)
     if len(vectors) != len(rows):
         raise KnowledgeVectorError("embedding count does not match chunks")
 
@@ -98,8 +117,8 @@ def _embed_and_upsert_rows(
 
     records = [
         {
-            # Include both model and generation in primary key so concurrent
-            # generations or embedding models never overwrite each other.
+            # 主键中同时包含模型与代数，确保并发代数或不同 Embedding 模型
+            # 绝不会互相覆盖。
             "id": _vector_record_id(
                 knowledge_base_id=source.knowledge_base_id,
                 embedding_model_id=embedding_model_id,
@@ -119,8 +138,16 @@ def _embed_and_upsert_rows(
             rows, emb_texts, validated_vectors, strict=True
         )
     ]
-    backend.upsert(records=records)
-    return len(records)
+    upsert_window = 200
+    total_records = len(records)
+    upserted = 0
+    for start in range(0, total_records, upsert_window):
+        batch = records[start : start + upsert_window]
+        backend.upsert(records=batch)
+        upserted += len(batch)
+        if on_progress is not None:
+            on_progress("upserting", upserted, total_records)
+    return total_records
 
 
 def index_source_chunks(
@@ -134,8 +161,9 @@ def index_source_chunks(
     embedding_model_id: str,
     generation: int | None = None,
     auto_create_collection: bool = False,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> int:
-    """Incrementally embed and upsert leaf/child chunks belonging to one source."""
+    """增量向量化并写入单个来源的叶子/子切片。"""
     _validate_model_id(embedding_model_id)
     _validate_dimension(dimension)
     if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():
@@ -167,6 +195,7 @@ def index_source_chunks(
         auto_create_collection=auto_create_collection,
         knowledge_base_id=knowledge_base_id,
         source_id_for_cleanup=source_id,
+        on_progress=on_progress,
     )
 
 
@@ -180,8 +209,9 @@ def index_knowledge_base(
     embedding_model_id: str,
     generation: int | None = None,
     auto_create_collection: bool = False,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> int:
-    """Embed and upsert leaf/child chunks belonging to all ready sources in one KB."""
+    """向量化并写入指定知识库下所有就绪来源的叶子/子切片。"""
     _validate_model_id(embedding_model_id)
     _validate_dimension(dimension)
     if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():
@@ -209,6 +239,7 @@ def index_knowledge_base(
         active_gen=active_gen,
         auto_create_collection=auto_create_collection,
         knowledge_base_id=knowledge_base_id,
+        on_progress=on_progress,
     )
 
 
@@ -353,7 +384,7 @@ def search_knowledge_base(
     generation: int | None = None,
     expand_parents: bool = False,
 ) -> list[KnowledgeSearchHit]:
-    """Search with mandatory KB/model isolation, provenance validation, optional BM25+rerank."""
+    """强制执行知识库/模型隔离与溯源校验的检索，可选启用 BM25 与重排。"""
     _validate_model_id(embedding_model_id)
     _validate_dimension(dimension)
     if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():

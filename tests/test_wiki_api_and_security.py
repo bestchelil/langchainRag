@@ -276,7 +276,12 @@ def test_wiki_api_rbac_matrix_and_end_to_end_lifecycle(
         headers=editor_h,
     )
     assert queued_resp.status_code == 200
-    assert queued_resp.json() == {"status": "queued", "task_id": "wiki-celery-task-1"}
+    queued_body = queued_resp.json()
+    assert queued_body["status"] == "queued"
+    assert queued_body["task_id"] == "wiki-celery-task-1"
+    assert queued_body["job_id"]
+    assert queued_body["job"]["job_type"] == "wiki_ingest"
+    assert queued_body["job"]["status"] == "queued"
 
     # 7. 删除整库零残留清理 Wiki 表
     del_kb = client.delete(f"/api/knowledge-bases/{kb.id}", headers=owner_h)

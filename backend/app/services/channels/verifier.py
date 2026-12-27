@@ -5,9 +5,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import logging
 import threading
 import time
 from collections.abc import Mapping
+from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 class ChannelAuthError(PermissionError):
@@ -15,7 +19,7 @@ class ChannelAuthError(PermissionError):
 
 
 class ReplayProtector:
-    """线程安全的短窗口 Nonce 防重放缓存。"""
+    """线程安全的短窗口 Nonce 防重放缓存（单进程内存版，供本地/单测使用）。"""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -32,7 +36,66 @@ class ReplayProtector:
             self._seen[key] = now_ts
 
 
+class RedisReplayProtector:
+    """基于 Redis SET NX EX 的跨进程/多副本防重放守卫；连接异常时自动回退内存保护。"""
+
+    def __init__(
+        self,
+        redis_url: str,
+        *,
+        client: Any = None,
+        fallback: ReplayProtector | None = None,
+        key_prefix: str = "im_replay:",
+    ) -> None:
+        self.redis_url = redis_url
+        self._client = client
+        self._fallback = fallback or ReplayProtector()
+        self._key_prefix = key_prefix
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        from redis import Redis
+
+        self._client = Redis.from_url(
+            self.redis_url,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+            decode_responses=True,
+        )
+        return self._client
+
+    def check_and_record(self, key: str, *, now_ts: float, window_sec: int) -> None:
+        ttl = max(1, int(window_sec))
+        redis_key = f"{self._key_prefix}{key}"
+        try:
+            ok = self._get_client().set(redis_key, "1", nx=True, ex=ttl)
+        except Exception as exc:
+            logger.warning("Redis 防重放不可用，降级为单进程内存防护: %s", type(exc).__name__)
+            self._fallback.check_and_record(key, now_ts=now_ts, window_sec=ttl)
+            return
+        if not ok:
+            raise ChannelAuthError("检测到重复的 Webhook 请求（防重放拦截）")
+
+
 default_replay_protector = ReplayProtector()
+_REDIS_PROTECTORS: dict[str, RedisReplayProtector] = {}
+_REDIS_LOCK = threading.Lock()
+
+
+def get_replay_protector(settings: Any | None = None) -> ReplayProtector | RedisReplayProtector:
+    """按配置返回共享防重放器：配置了 Redis broker 时优先跨副本 Redis 防重放。"""
+    if settings is None:
+        return default_replay_protector
+    redis_url = str(getattr(settings, "celery_broker_url", "") or "").strip()
+    if not redis_url.startswith(("redis://", "rediss://")):
+        return default_replay_protector
+    with _REDIS_LOCK:
+        protector = _REDIS_PROTECTORS.get(redis_url)
+        if protector is None:
+            protector = RedisReplayProtector(redis_url, fallback=default_replay_protector)
+            _REDIS_PROTECTORS[redis_url] = protector
+        return protector
 
 
 def _parse_timestamp(raw_ts: str, *, now_ts: float, window_sec: int) -> str:
@@ -63,7 +126,7 @@ def verify_channel_signature(
     secrets: Mapping[str, str],
     window_sec: int = 300,
     now_ts: float | None = None,
-    replay_protector: ReplayProtector | None = None,
+    replay_protector: ReplayProtector | RedisReplayProtector | None = None,
 ) -> None:
     """按平台规范校验 Webhook 签名、时间戳窗口与 Nonce 防重放。"""
     hdrs = _lower_headers(headers)

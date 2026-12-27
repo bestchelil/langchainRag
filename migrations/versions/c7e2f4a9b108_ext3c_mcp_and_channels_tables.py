@@ -18,7 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
+    """升级表结构。"""
     op.create_table(
         "mcp_api_token",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -120,7 +120,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
+    """降级表结构。"""
     op.drop_index(
         op.f("ix_im_channel_session_map_chat_session_id"), table_name="im_channel_session_map"
     )

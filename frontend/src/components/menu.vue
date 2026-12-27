@@ -131,11 +131,23 @@ onMounted(() => {
       'aside_box--resizing': uiStore.sidebarResizing,
     }"
   >
-    <!-- 顶部 Logo 与折叠/搜索（对齐 WeKnora menu.vue） -->
+    <!-- 顶部品牌与快捷入口 -->
     <div v-if="!uiStore.sidebarCollapsed" class="logo_row">
-      <div class="logo_box" @click="router.push('/platform/knowledge-bases')">
-        <img class="logo" src="@/assets/img/weknora.png" alt="WeKnora" />
-      </div>
+      <button
+        type="button"
+        class="logo_box"
+        aria-label="返回知识库列表"
+        @click="router.push('/platform/knowledge-bases')"
+      >
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+            <path d="M5 7.5L12 4l7 3.5-7 3.5L5 7.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+            <path d="M5 12l7 3.5 7-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M5 16.5L12 20l7-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span class="brand-name">langchainRag<span class="brand-dot" aria-hidden="true"></span></span>
+      </button>
       <div class="logo_actions">
         <t-tooltip placement="bottom">
           <template #content>
@@ -157,7 +169,7 @@ onMounted(() => {
           :aria-label="t('menu.collapseSidebar')"
           @click="uiStore.toggleSidebar()"
         >
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
             <rect x="1.5" y="1.5" width="17" height="17" rx="3" stroke="currentColor" stroke-width="1.5" />
             <line x1="7.5" y1="1.5" x2="7.5" y2="18.5" stroke="currentColor" stroke-width="1.5" />
             <line x1="4" y1="7.5" x2="4" y2="12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -167,16 +179,21 @@ onMounted(() => {
     </div>
 
     <t-tooltip v-else :content="t('menu.expandSidebar')" placement="right">
-      <div class="menu_item sidebar-toggle-item" @click="uiStore.toggleSidebar()">
-        <div class="menu_item-box">
-          <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+      <button
+        type="button"
+        class="menu_item sidebar-toggle-item"
+        :aria-label="t('menu.expandSidebar')"
+        @click="uiStore.toggleSidebar()"
+      >
+        <span class="menu_item-box">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
             <rect x="1.5" y="1.5" width="17" height="17" rx="3" stroke="currentColor" stroke-width="1.5" />
             <line x1="7.5" y1="1.5" x2="7.5" y2="18.5" stroke="currentColor" stroke-width="1.5" />
             <line x1="5" y1="10" x2="3" y2="8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             <line x1="5" y1="10" x2="3" y2="12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
           </svg>
-        </div>
-      </div>
+        </span>
+      </button>
     </t-tooltip>
 
     <PanelResizeHandle
@@ -190,14 +207,19 @@ onMounted(() => {
     />
 
     <!-- 主菜单 + 按日期分组的历史会话 -->
-    <div class="menu_top">
+    <nav class="menu_top" aria-label="主导航">
       <div v-if="uiStore.sidebarCollapsed" class="menu_box">
         <t-tooltip :content="`${t('menu.search')} (${cmdModKeyLabel}K)`" placement="right">
-          <div class="menu_item" @click="commandPaletteStore.openPalette('')">
-            <div class="menu_item-box">
+          <button
+            type="button"
+            class="menu_item"
+            :aria-label="t('menu.search')"
+            @click="commandPaletteStore.openPalette('')"
+          >
+            <span class="menu_item-box">
               <t-icon name="search" size="18px" />
-            </div>
-          </div>
+            </span>
+          </button>
         </t-tooltip>
       </div>
 
@@ -208,16 +230,19 @@ onMounted(() => {
         :class="{ 'menu_box--sticky': item.sticky && !uiStore.sidebarCollapsed }"
       >
         <t-tooltip :content="item.title" placement="right" :disabled="!uiStore.sidebarCollapsed">
-          <div
+          <button
+            type="button"
             class="menu_item"
             :class="{ menu_item_active: isMenuActive(item.path) }"
+            :aria-current="isMenuActive(item.path) ? 'page' : undefined"
+            :aria-label="uiStore.sidebarCollapsed ? item.title : undefined"
             @click="handleMenuClick(item.path)"
           >
-            <div class="menu_item-box">
+            <span class="menu_item-box">
               <t-icon :name="item.icon" size="18px" class="menu_icon_svg" />
               <span v-if="!uiStore.sidebarCollapsed" class="menu_title">{{ item.title }}</span>
-            </div>
-          </div>
+            </span>
+          </button>
         </t-tooltip>
       </div>
 
@@ -237,7 +262,6 @@ onMounted(() => {
               :key="sess.id"
               class="session-row"
               :class="{ 'is-active': route.params.chatid === sess.id }"
-              @click="openSession(sess.id)"
             >
               <t-input
                 v-if="editingSessionId === sess.id"
@@ -249,12 +273,21 @@ onMounted(() => {
                 @blur="commitRename(sess.id)"
               />
               <template v-else>
-                <span class="session-title" :title="sess.title">{{ sess.title }}</span>
-                <div class="session-actions" @click.stop>
+                <button
+                  type="button"
+                  class="session-title-btn"
+                  :title="sess.title"
+                  :aria-current="route.params.chatid === sess.id ? 'page' : undefined"
+                  @click="openSession(sess.id)"
+                >
+                  {{ sess.title }}
+                </button>
+                <div class="session-actions">
                   <button
                     type="button"
                     class="session-act-btn"
                     title="重命名"
+                    :aria-label="`重命名对话 ${sess.title}`"
                     @click="startRename(sess.id, sess.title)"
                   >
                     <t-icon name="edit" size="13px" />
@@ -263,6 +296,7 @@ onMounted(() => {
                     type="button"
                     class="session-act-btn is-danger"
                     title="删除"
+                    :aria-label="`删除对话 ${sess.title}`"
                     @click="confirmDeleteSession(sess.id, sess.title)"
                   >
                     <t-icon name="delete" size="13px" />
@@ -273,7 +307,7 @@ onMounted(() => {
           </div>
         </template>
       </div>
-    </div>
+    </nav>
 
     <UserMenu :collapsed="uiStore.sidebarCollapsed" />
   </aside>
@@ -282,15 +316,16 @@ onMounted(() => {
 <style scoped lang="less">
 .aside_box {
   position: relative;
+  z-index: 2;
   width: var(--sidebar-width, 252px);
   height: 100dvh;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  padding: 12px 10px 8px;
+  padding: 16px 12px 10px;
   background: var(--td-bg-color-sidebar);
-  border-right: 1px solid var(--td-component-stroke);
-  transition: width 0.16s ease;
+  border-right: 1px solid var(--rh-hairline-strong);
+  transition: width var(--app-motion-fast) var(--ease-settle);
   user-select: none;
 }
 .aside_box--resizing {
@@ -298,24 +333,59 @@ onMounted(() => {
 }
 .aside_box--collapsed {
   width: 64px;
-  padding: 12px 8px 8px;
+  padding: 16px 8px 10px;
 }
 
 .logo_row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 6px 10px;
+  padding: 0 2px 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--rh-ink);
 }
 .logo_box {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  gap: 9px;
+  border: 0;
+  padding: 3px 2px;
+  background: transparent;
   cursor: pointer;
+  color: var(--rh-ink);
+  &:hover .brand-mark {
+    background: var(--rh-orange);
+    color: #111214;
+  }
 }
-.logo {
+.brand-mark {
+  width: 26px;
   height: 26px;
-  width: auto;
-  object-fit: contain;
+  background: var(--rh-ink);
+  color: var(--rh-lime);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: background-color 160ms var(--ease-settle), color 160ms var(--ease-settle);
+}
+:root[theme-mode="dark"] .brand-mark {
+  background: var(--rh-orange);
+  color: #111214;
+}
+.brand-name {
+  font-family: var(--app-font-display);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--rh-ink);
+}
+.brand-dot {
+  display: inline-block;
+  width: 0.22em;
+  height: 0.22em;
+  margin-left: 0.1em;
+  background: var(--rh-orange);
+  vertical-align: baseline;
 }
 .logo_actions {
   display: flex;
@@ -326,21 +396,21 @@ onMounted(() => {
 .sidebar-toggle {
   width: 28px;
   height: 28px;
-  border: 0;
-  border-radius: var(--app-radius-sm);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--td-text-color-secondary);
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-settle), color 140ms var(--ease-settle), border-color 140ms var(--ease-settle);
   &:hover {
-    background: var(--td-bg-color-container-hover);
-    color: var(--td-text-color-primary);
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
   }
 }
 
 .sidebar-toggle-item {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   justify-content: center;
 }
 
@@ -350,7 +420,7 @@ onMounted(() => {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .menu_box--sticky {
@@ -362,23 +432,46 @@ onMounted(() => {
 }
 
 .menu_item {
+  position: relative;
+  width: 100%;
   display: flex;
   align-items: center;
-  height: 38px;
+  height: 36px;
   padding: 0 10px;
-  border-radius: var(--app-radius-md);
+  border: 0;
+  background: transparent;
   color: var(--td-text-color-secondary);
+  text-align: left;
   cursor: pointer;
-  transition: background-color var(--app-motion-fast) ease, color var(--app-motion-fast) ease;
+  font-family: inherit;
+  font-weight: 600;
+  transition: background-color 160ms var(--ease-settle), color 160ms var(--ease-settle);
 
   &:hover {
     background: var(--td-bg-color-container-hover);
-    color: var(--td-text-color-primary);
+    color: var(--rh-ink);
   }
   &.menu_item_active {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-    font-weight: 600;
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
+    font-weight: 700;
+    &::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: var(--rh-accent);
+    }
+  }
+}
+:root[theme-mode="dark"] .menu_item.menu_item_active {
+  background: var(--rh-card);
+  color: var(--rh-ink);
+  border: 1px solid var(--rh-hairline-strong);
+  &::after {
+    background: var(--rh-orange);
   }
 }
 .aside_box--collapsed .menu_item {
@@ -399,12 +492,12 @@ onMounted(() => {
 }
 
 .submenu {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--td-component-stroke);
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rh-hairline);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .submenu_skel {
   display: flex;
@@ -418,43 +511,69 @@ onMounted(() => {
   color: var(--td-text-color-placeholder);
 }
 .session-group-title {
-  padding: 4px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--td-text-color-placeholder);
+  padding: 2px 10px 6px;
+  font-family: var(--app-font-family-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--rh-mute);
+  letter-spacing: 0.08em;
 }
 .session-row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  height: 34px;
-  padding: 0 8px 0 10px;
-  border-radius: var(--app-radius-sm);
-  cursor: pointer;
+  gap: 4px;
+  height: 33px;
+  padding: 0 4px;
   color: var(--td-text-color-secondary);
-  font-size: 13px;
-  transition: background-color var(--app-motion-fast) ease;
+  transition: background-color 140ms var(--ease-settle), color 140ms var(--ease-settle);
 
-  &:hover {
+  &:hover,
+  &:focus-within {
     background: var(--td-bg-color-container-hover);
-    color: var(--td-text-color-primary);
+    color: var(--rh-ink);
     .session-actions {
       opacity: 1;
     }
   }
   &.is-active {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-    font-weight: 500;
+    background: var(--rh-card);
+    color: var(--rh-ink);
+    &::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--rh-accent);
+    }
+    .session-title-btn {
+      font-weight: 700;
+      color: var(--rh-ink);
+    }
   }
 }
-.session-title {
+.session-title-btn {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0 8px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  transition: transform 160ms var(--ease-settle);
+}
+.session-row:hover .session-title-btn {
+  transform: translateX(2px);
 }
 .session-actions {
   display: flex;
@@ -464,21 +583,22 @@ onMounted(() => {
   transition: opacity 0.12s ease;
 }
 .session-act-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border: 0;
-  border-radius: 4px;
   background: transparent;
-  color: var(--td-text-color-placeholder);
+  color: var(--td-text-color-secondary);
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
   &:hover {
-    background: var(--td-bg-color-secondarycontainer);
-    color: var(--td-text-color-primary);
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
   }
   &.is-danger:hover {
-    color: var(--td-error-color);
+    background: var(--rh-orange);
+    color: #111214;
   }
 }
 </style>

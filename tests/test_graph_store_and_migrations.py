@@ -114,6 +114,7 @@ def test_mysql_graph_store_satisfies_protocol_and_retract_zero_residue(
         knowledge_base_id=kb.id,
         source_id=src_a.id,
         invoke_fn=_invoke_a,
+        extraction_mode="two_stage",
         graph_store=store,
     )
     extract_source_graph(
@@ -121,6 +122,7 @@ def test_mysql_graph_store_satisfies_protocol_and_retract_zero_residue(
         knowledge_base_id=kb.id,
         source_id=src_b.id,
         invoke_fn=_invoke_b,
+        extraction_mode="two_stage",
         graph_store=store,
     )
     db_session.commit()
@@ -180,7 +182,8 @@ def test_mysql_graph_store_satisfies_protocol_and_retract_zero_residue(
     # 校验 GET /graph 与 graph_search 返回字段契约一致
     overview = get_kb_graph_overview(db_session, knowledge_base_id=kb.id, graph_store=store)
     assert "entities" in overview and "relations" in overview
-    assert overview["stats"] == {"total_entities": 3, "total_relations": 2}
+    assert overview["stats"]["total_entities"] == 3
+    assert overview["stats"]["total_relations"] == 2
     for rel in overview["relations"]:
         assert {"id", "source_entity_id", "target_entity_id", "relation_type", "weight"} <= set(rel)
 
@@ -293,3 +296,76 @@ def test_phase4_migration_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert "graph_triples" not in msg_cols_prev
 
     command.upgrade(cfg, "head")
+
+
+def test_graph_30pct_sampling_and_test_build_preview_is_readonly(db_session: Session) -> None:
+    from backend.app.services.graph_rag import (
+        DEFAULT_GRAPH_CHUNK_RATIO,
+        compute_chunk_target_count,
+        preview_source_graph,
+    )
+    from backend.app.services.graph_rag.extractor import _sample_chunks_evenly
+
+    assert DEFAULT_GRAPH_CHUNK_RATIO == 0.30
+    assert compute_chunk_target_count(0) == 0
+    assert compute_chunk_target_count(1) == 1
+    assert compute_chunk_target_count(10) == 3
+    assert compute_chunk_target_count(147) == 45
+    assert compute_chunk_target_count(147, chunk_limit=5) == 5
+
+    kb = KnowledgeBase(name="30%抽样测试库", created_by="u1")
+    db_session.add(kb)
+    db_session.flush()
+    src = KnowledgeSource(
+        knowledge_base_id=kb.id,
+        filename="manual.pdf",
+        source_sha256="c" * 64,
+        artifact_path="manual",
+        status="ready",
+    )
+    db_session.add(src)
+    db_session.flush()
+    chunks = []
+    for i in range(10):
+        ch = KnowledgeChunk(
+            source_id=src.id,
+            sequence=i,
+            start_offset=i * 100,
+            end_offset=(i + 1) * 100,
+            content=f"章节 {i}：ESP32-S3 开发板支持 GPIO、PWM、SPI、I2C 等外设接口。" * 4,
+            chunk_role="child",
+        )
+        db_session.add(ch)
+        chunks.append(ch)
+    db_session.commit()
+
+    sampled = _sample_chunks_evenly(chunks, 3)
+    assert [c.sequence for c in sampled] == [0, 4, 9]
+
+    def _fake_invoke(prompt: str) -> str:
+        if "Extract all entities" in prompt:
+            return json.dumps([
+                {"title": "ESP32-S3", "type": "Product", "description": "Wi-Fi/BLE MCU"},
+                {"title": "GPIO", "type": "Concept", "description": "通用输入输出"},
+            ])
+        return json.dumps([
+            {"source": "ESP32-S3", "target": "GPIO", "description": "支持", "strength": 8}
+        ])
+
+    preview = preview_source_graph(
+        db_session,
+        knowledge_base_id=kb.id,
+        source_id=src.id,
+        invoke_fn=_fake_invoke,
+        sample_chunks=3,
+        chunk_ratio=0.30,
+        extraction_mode="two_stage",
+    )
+    assert preview["total_chunks"] == 10
+    assert preview["full_build_chunks"] == 3
+    assert preview["chunks_processed"] == 3
+    assert len(preview["entities"]) == 2  # type: ignore[arg-type]
+    assert len(preview["relations"]) == 3  # type: ignore[arg-type]
+    # 只读预览不得写入 kg_entity / kg_relation
+    assert db_session.query(KgEntity).filter_by(knowledge_base_id=kb.id).count() == 0
+    assert db_session.query(KgRelation).filter_by(knowledge_base_id=kb.id).count() == 0

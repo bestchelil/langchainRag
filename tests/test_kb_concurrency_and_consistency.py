@@ -1,4 +1,4 @@
-"""Tests for Phase 2 source locking, deletion consistency, reindex CAS, and migrations."""
+"""Phase 2 来源锁、删除一致性、CAS 重建索引与数据库迁移测试。"""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def test_source_lock_blocks_concurrent_access_and_delete_returns_409(
         )
         assert conflict_resp.status_code == 409
 
-    # After lock release, lock is reusable cleanly
+    # 锁释放后应可正常复用
     with source_lock(db_session, src_id):
         assert True
 
@@ -112,13 +112,13 @@ def test_delete_consistency_and_milvus_unreachable_preserves_db_row(
     assert len(store.records) >= 1
     assert (asset_dir / kb_id / src_id).is_dir()
 
-    # Transient Milvus error during deletion -> 502 and DB source stays intact for retry
+    # 删除时遇到 Milvus 瞬时错误 -> 返回 502 且保留数据库来源记录以便重试
     store.fail_delete_with = IsolatedMilvusError("milvus rpc connection refused")
     fail_del = client.delete(f"/api/knowledge-bases/{kb_id}/sources/{src_id}", headers=headers)
     assert fail_del.status_code == 502
     assert db_session.get(KnowledgeSource, src_id) is not None
 
-    # Recover Milvus -> deletion succeeds and cleans DB, chunks, disk dir, and vectors
+    # 恢复 Milvus -> 删除成功并清理数据库记录、切片、本地目录与向量
     store.fail_delete_with = None
     ok_del = client.delete(f"/api/knowledge-bases/{kb_id}/sources/{src_id}", headers=headers)
     assert ok_del.status_code == 200

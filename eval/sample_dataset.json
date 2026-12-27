@@ -1,0 +1,151 @@
+{
+  "description": "离线 RAG 检索评测样例集（覆盖语义改写、精确型号/报错码标识符与近重复干扰块，用于验证 Dense/BM25/RRF/MMR 编排逻辑）",
+  "chunks": [
+    {
+      "id": "c_xl9555_init",
+      "source": "esp32s3_hw_manual.pdf",
+      "page": 18,
+      "content": "XL9555 是一款 16 位 I2C 总线 IO 扩展芯片，用于扩展开发板上的按键、蜂鸣器与屏幕背光控制引脚。",
+      "concepts": ["io_expand", "i2c", "pin", "backlight", "gpio"]
+    },
+    {
+      "id": "c_xl9555_dup",
+      "source": "esp32s3_idf_guide.pdf",
+      "page": 42,
+      "content": "XL9555 是 16 位 I2C 接口 IO 扩展芯片，可控制板载蜂鸣器、复位及 LCD 背光引脚。",
+      "concepts": ["io_expand", "i2c", "pin", "backlight", "gpio"]
+    },
+    {
+      "id": "c_lcd_spi",
+      "source": "esp32s3_idf_guide.pdf",
+      "page": 88,
+      "content": "SPILCD 屏幕采用 SPI 四线高速总线驱动，配合 DMA 传输可将 240x320 分辨率刷新帧率提升至 30fps 以上。",
+      "concepts": ["display", "spi", "dma", "fps"]
+    },
+    {
+      "id": "c_ov5640",
+      "source": "esp32s3_arduino.pdf",
+      "page": 105,
+      "content": "OV5640 摄像头模组支持 500 万像素自动对焦，通过 DVP 并口与 ESP32-S3 相连，使用 SCCB（类 I2C）配置寄存器。",
+      "concepts": ["camera", "dvp", "i2c", "autofocus"]
+    },
+    {
+      "id": "c_es8388",
+      "source": "esp32s3_hw_manual.pdf",
+      "page": 54,
+      "content": "ES8388 音频编解码器通过 I2S 传输 PCM 音频流，并使用 I2C 总线调节音量、采样率与麦克风输入增益。",
+      "concepts": ["audio", "i2s", "i2c", "mic", "volume"]
+    },
+    {
+      "id": "c_ap3216c",
+      "source": "esp32s3_micropython.pdf",
+      "page": 67,
+      "content": "AP3216C 三合一环境光传感器支持光照度 ALS、接近检测 PS 与红外 IR 测量，默认 I2C 从机地址为 0x1E。",
+      "concepts": ["sensor", "light", "proximity", "i2c"]
+    },
+    {
+      "id": "c_qma6100p",
+      "source": "esp32s3_idf_guide.pdf",
+      "page": 131,
+      "content": "QMA6100P 为三轴加速度传感器，支持计步、抬手亮屏与姿态检测中断输出，可通过 I2C 地址 0x12 访问。",
+      "concepts": ["sensor", "accel", "motion", "i2c"]
+    },
+    {
+      "id": "c_err_check",
+      "source": "esp32s3_idf_guide.pdf",
+      "page": 22,
+      "content": "ESP_ERROR_CHECK 宏用于校验驱动初始化返回值；当返回码不为 ESP_OK 时会打印文件行号并触发芯片复位。",
+      "concepts": ["error", "debug", "reset", "init"]
+    },
+    {
+      "id": "c_psram",
+      "source": "esp32s3_hw_manual.pdf",
+      "page": 11,
+      "content": "ESP32-S3-WROOM-1 模组内置 8MB Octal PSRAM 与 16MB Flash，适合缓存摄像头帧缓冲与 LVGL 界面显存。",
+      "concepts": ["memory", "psram", "flash", "buffer", "camera", "display"]
+    },
+    {
+      "id": "c_power_sleep",
+      "source": "esp32s3_arduino.pdf",
+      "page": 149,
+      "content": "深度睡眠模式下芯片仅保留 RTC 控制器与唤醒源工作，典型待机功耗可降至微安级别。",
+      "concepts": ["power", "sleep", "battery", "low_power"]
+    },
+    {
+      "id": "c_uart_log",
+      "source": "esp32s3_micropython.pdf",
+      "page": 19,
+      "content": "默认调试串口波特率为 115200bps，通过 USB 转 UART 桥接芯片输出启动日志与 REPL 交互提示符。",
+      "concepts": ["serial", "uart", "log", "debug"]
+    },
+    {
+      "id": "c_wifi_ble",
+      "source": "esp32s3_hw_manual.pdf",
+      "page": 7,
+      "content": "主控芯片集成 2.4GHz Wi-Fi（802.11 b/g/n）与蓝牙 5（LE），支持 Station/AP 混合配网模式。",
+      "concepts": ["wifi", "ble", "network", "wireless"]
+    }
+  ],
+  "queries": [
+    {
+      "id": "q1",
+      "question": "怎么省电？",
+      "concepts": ["low_power", "sleep", "power"],
+      "relevant_ids": ["c_power_sleep"]
+    },
+    {
+      "id": "q2",
+      "question": "收音太小声怎么办？",
+      "concepts": ["audio", "mic", "volume"],
+      "relevant_ids": ["c_es8388"]
+    },
+    {
+      "id": "q3",
+      "question": "0x1E 是哪个元件？",
+      "concepts": [],
+      "relevant_ids": ["c_ap3216c"]
+    },
+    {
+      "id": "q4",
+      "question": "0x12 对应的芯片叫什么？",
+      "concepts": [],
+      "relevant_ids": ["c_qma6100p"]
+    },
+    {
+      "id": "q5",
+      "question": "ESP_ERROR_CHECK 会导致什么？",
+      "concepts": [],
+      "relevant_ids": ["c_err_check"]
+    },
+    {
+      "id": "q6",
+      "question": "画面卡顿掉帧怎么优化？",
+      "concepts": ["display", "dma", "fps"],
+      "relevant_ids": ["c_lcd_spi"]
+    },
+    {
+      "id": "q7",
+      "question": "OV5640 使用什么并口传输图像数据？",
+      "concepts": ["camera", "dvp"],
+      "relevant_ids": ["c_ov5640"]
+    },
+    {
+      "id": "q8",
+      "question": "不够用的引脚要扩展按键和屏幕背光，用哪颗芯片？",
+      "concepts": ["io_expand", "backlight", "pin"],
+      "relevant_ids": ["c_xl9555_init", "c_xl9555_dup"]
+    },
+    {
+      "id": "q9",
+      "question": "给 LVGL 界面和摄像头帧缓冲留出大内存靠什么硬件？",
+      "concepts": ["memory", "buffer", "camera", "display"],
+      "relevant_ids": ["c_psram"]
+    },
+    {
+      "id": "q10",
+      "question": "无线联网怎么配对？",
+      "concepts": ["wireless", "network", "ble"],
+      "relevant_ids": ["c_wifi_ble"]
+    }
+  ]
+}

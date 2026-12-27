@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ChatToolCall } from "@/types/api";
 import { renderMarkdown } from "@/utils/chatMarkdownRenderer";
+import GraphQueryResultsCard from "@/views/chat/components/GraphQueryResultsCard.vue";
 
 defineProps<{
   content: string;
@@ -30,11 +31,17 @@ defineProps<{
           <span v-if="!tc.output && streaming" class="tool-pending">执行中…</span>
         </summary>
         <div class="tool-step-body">
-          <div class="tool-label">Args</div>
-          <pre>{{ JSON.stringify(tc.args, null, 2) }}</pre>
-          <template v-if="tc.output">
-            <div class="tool-label">Output</div>
-            <pre>{{ JSON.stringify(tc.output, null, 2) }}</pre>
+          <GraphQueryResultsCard
+            v-if="tc.tool === 'kb_graph_explore' && tc.output"
+            :data="(tc.output as any)"
+          />
+          <template v-else>
+            <div class="tool-label">Args</div>
+            <pre>{{ JSON.stringify(tc.args, null, 2) }}</pre>
+            <template v-if="tc.output">
+              <div class="tool-label">Output</div>
+              <pre>{{ JSON.stringify(tc.output, null, 2) }}</pre>
+            </template>
           </template>
         </div>
       </details>
@@ -61,7 +68,6 @@ defineProps<{
 }
 .agent-step {
   border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-md);
   background: var(--td-bg-color-secondarycontainer);
   padding: 8px 12px;
 }
@@ -71,35 +77,34 @@ defineProps<{
   gap: 8px;
   cursor: pointer;
   font-size: 12.5px;
-  font-weight: 600;
-  color: var(--td-text-color-secondary);
+  font-weight: 700;
+  color: var(--td-text-color-primary);
 }
 .step-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
-  background: var(--td-brand-color);
+  background: var(--rh-ink);
   &.is-live {
-    box-shadow: 0 0 0 4px var(--td-brand-color-light);
+    background: var(--rh-orange);
+    animation: rh-led-pulse 0.9s ease-in-out infinite;
   }
 }
 .step-pre {
   margin: 8px 0 0;
   white-space: pre-wrap;
   font-family: var(--app-font-family-mono);
-  font-size: 12px;
-  line-height: 1.55;
+  font-size: 11.5px;
+  line-height: 1.6;
   color: var(--td-text-color-secondary);
 }
 .tools-timeline {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 .tool-step {
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-sm);
-  background: var(--td-bg-color-container);
+  border: 1px solid var(--rh-hairline);
+  background: var(--rh-card);
   padding: 6px 10px;
 }
 .tool-step-head {
@@ -107,31 +112,37 @@ defineProps<{
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
+  font-family: var(--app-font-family-mono);
+  font-size: 11.5px;
+  font-weight: 600;
   color: var(--td-text-color-secondary);
 }
 .tool-pending {
   margin-left: auto;
-  font-size: 11px;
-  color: var(--td-brand-color);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  background: var(--rh-orange);
+  color: #111214;
 }
 .tool-step-body {
   margin-top: 6px;
   pre {
     margin: 4px 0;
-    padding: 8px;
-    border-radius: 4px;
-    background: var(--td-bg-color-secondarycontainer);
+    padding: 9px 10px;
+    background: #111214;
+    color: #f2f0eb;
     font-family: var(--app-font-family-mono);
-    font-size: 11.5px;
+    font-size: 11px;
     overflow-x: auto;
   }
 }
 .tool-label {
-  font-size: 11px;
-  font-weight: 600;
+  font-family: var(--app-font-family-mono);
+  font-size: 10.5px;
+  font-weight: 700;
   color: var(--td-text-color-placeholder);
+  margin-top: 6px;
 }
 .streaming-placeholder {
   display: flex;

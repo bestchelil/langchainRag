@@ -1,7 +1,6 @@
-"""Explicit Milvus adapter for the isolated knowledge-vector contract.
+"""隔离知识库向量契约的显式 Milvus 适配器。
 
-The caller must provide a dedicated collection name. This adapter never falls
-back to the legacy collection and never creates a collection implicitly.
+调用方必须提供专用集合名；该适配器绝不会回退到旧集合，也不会隐式创建集合。
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from backend.app.services.tokenizer_zh import tokenize_zh
 
 
 class IsolatedMilvusError(RuntimeError):
-    """The isolated Milvus collection or operation is invalid."""
+    """隔离 Milvus 集合或操作无效。"""
 
 
 class IsolatedMilvusBackend:
@@ -32,7 +31,7 @@ class IsolatedMilvusBackend:
         self.dimension = dimension
 
     def ensure_collection(self) -> None:
-        """Idempotently create isolated dense + BM25 sparse collection."""
+        """幂等创建包含 Dense 与 BM25 稀疏字段的隔离集合。"""
         if self._client.has_collection(self.collection_name):
             return
         schema = self._client.create_schema(auto_id=False, enable_dynamic_field=False)
@@ -136,8 +135,8 @@ class IsolatedMilvusBackend:
             )
         if rows:
             self._client.upsert(collection_name=self.collection_name, data=rows)
-            # Flush persists writes but does not by itself guarantee search visibility;
-            # collection loading and consistency are the caller's responsibility.
+            # flush 仅保证写入持久化，本身不保证检索可见性；
+            # 集合加载与一致性级别由调用方负责。
             self._client.flush(collection_name=self.collection_name)
 
     def search(
@@ -171,7 +170,7 @@ class IsolatedMilvusBackend:
     def sparse_search(
         self, *, query_tokens: str, top_k: int, filters: Mapping[str, str | int]
     ) -> list[dict]:
-        """BM25 sparse retrieval scoped identically to dense search."""
+        """与 Dense 检索保持相同隔离范围的 BM25 稀疏检索。"""
         if not isinstance(query_tokens, str) or not query_tokens.strip():
             return []
         if isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= 100:
@@ -199,7 +198,7 @@ class IsolatedMilvusBackend:
         ]
 
     def delete_source_vectors(self, *, knowledge_base_id: str, source_id: str) -> None:
-        """Delete all vectors belonging to one source in this KB."""
+        """删除该知识库下指定来源的全部向量。"""
         if not knowledge_base_id.strip() or not source_id.strip():
             raise IsolatedMilvusError("knowledge_base_id and source_id are required")
         self._require_collection()
@@ -210,7 +209,7 @@ class IsolatedMilvusBackend:
         self._client.delete(collection_name=self.collection_name, filter=expr)
 
     def delete_stale_generations(self, *, knowledge_base_id: str, keep_generation: int) -> None:
-        """Remove vectors from older generations after CAS promotion."""
+        """在 CAS 切换后清理旧代数的向量。"""
         if not isinstance(knowledge_base_id, str) or not knowledge_base_id.strip():
             raise IsolatedMilvusError("knowledge_base_id is required")
         if (

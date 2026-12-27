@@ -1,4 +1,4 @@
-"""连接器凭据对称认证加密（Encrypt-then-MAC）与 API 脱敏工具。"""
+"""连接器凭据对称认证加密（AES-256-GCM `enc:v2:`，兼容旧版 `enc:v1:` 解密）与 API 脱敏工具。"""
 
 from __future__ import annotations
 
@@ -10,33 +10,47 @@ import secrets
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
 from backend.app.config import Settings
 
-_TOKEN_PREFIX = "enc:v1:"
-_NONCE_LEN = 16
+_TOKEN_PREFIX_V1 = "enc:v1:"
+_TOKEN_PREFIX_V2 = "enc:v2:"
+_NONCE_LEN_V1 = 16
+_NONCE_LEN_V2 = 12
 _MAC_LEN = 32
+_AAD_V2 = b"langchainRag:connector_secrets:v2"
 
 
 class ConnectorCryptoError(ValueError):
     """凭据加密或解密校验失败。"""
 
 
-def _derive_keys(settings: Settings) -> tuple[bytes, bytes]:
+def _derive_master_key(settings: Settings) -> bytes:
     raw_master = str(getattr(settings, "connector_secret_key", "") or "").strip()
     if raw_master:
-        master = hashlib.sha256(raw_master.encode("utf-8")).digest()
-    else:
-        jwt_secret = str(getattr(settings, "jwt_secret_key", "") or "").strip()
-        if not jwt_secret:
-            raise ConnectorCryptoError("缺少连接器加密主密钥配置")
-        master = hmac.new(
-            jwt_secret.encode("utf-8"),
-            b"langchainRag:connector_master_key:v1",
-            hashlib.sha256,
-        ).digest()
+        return hashlib.sha256(raw_master.encode("utf-8")).digest()
+    jwt_secret = str(getattr(settings, "jwt_secret_key", "") or "").strip()
+    if not jwt_secret:
+        raise ConnectorCryptoError("缺少连接器加密主密钥配置")
+    return hmac.new(
+        jwt_secret.encode("utf-8"),
+        b"langchainRag:connector_master_key:v1",
+        hashlib.sha256,
+    ).digest()
+
+
+def _derive_keys_v1(settings: Settings) -> tuple[bytes, bytes]:
+    master = _derive_master_key(settings)
     enc_key = hmac.new(master, b"enc:v1", hashlib.sha256).digest()
     mac_key = hmac.new(master, b"mac:v1", hashlib.sha256).digest()
     return enc_key, mac_key
+
+
+def _derive_key_v2(settings: Settings) -> bytes:
+    master = _derive_master_key(settings)
+    return hmac.new(master, b"aes256gcm:v2", hashlib.sha256).digest()
 
 
 def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
@@ -60,42 +74,63 @@ def _xor_bytes(data: bytes, stream: bytes) -> bytes:
 
 
 def encrypt_secrets(secrets_map: Mapping[str, Any] | None, *, settings: Settings) -> str | None:
-    """将凭据字典序列化并执行 Encrypt-then-MAC 加密；空字典返回 None。"""
+    """使用标准 AES-256-GCM（`enc:v2:`）加密凭据字典；空字典返回 None。"""
     if not secrets_map:
         return None
     clean = {str(k): v for k, v in secrets_map.items() if v is not None and v != ""}
     if not clean:
         return None
     plaintext = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    enc_key, mac_key = _derive_keys(settings)
-    nonce = secrets.token_bytes(_NONCE_LEN)
-    ciphertext = _xor_bytes(plaintext, _keystream(enc_key, nonce, len(plaintext)))
-    mac = hmac.new(mac_key, b"enc:v1:" + nonce + ciphertext, hashlib.sha256).digest()
-    encoded = base64.urlsafe_b64encode(nonce + mac + ciphertext).decode("ascii")
-    return f"{_TOKEN_PREFIX}{encoded}"
+    key = _derive_key_v2(settings)
+    nonce = secrets.token_bytes(_NONCE_LEN_V2)
+    ciphertext = AESGCM(key).encrypt(nonce, plaintext, _AAD_V2)
+    encoded = base64.urlsafe_b64encode(nonce + ciphertext).decode("ascii")
+    return f"{_TOKEN_PREFIX_V2}{encoded}"
 
 
-def decrypt_secrets(token: str | None, *, settings: Settings) -> dict[str, Any]:
-    """解密并校验连接器凭据；空值返回空字典，篡改或格式错误抛出 ConnectorCryptoError。"""
-    if not token:
-        return {}
-    if not token.startswith(_TOKEN_PREFIX):
-        raise ConnectorCryptoError("不支持的连接器凭据密文格式")
-    raw_b64 = token[len(_TOKEN_PREFIX) :]
+def _decrypt_v1(raw_b64: str, *, settings: Settings) -> bytes:
     try:
         payload = base64.urlsafe_b64decode(raw_b64.encode("ascii"))
     except Exception as exc:
         raise ConnectorCryptoError("连接器凭据 Base64 解码失败") from exc
-    if len(payload) < _NONCE_LEN + _MAC_LEN:
+    if len(payload) < _NONCE_LEN_V1 + _MAC_LEN:
         raise ConnectorCryptoError("连接器凭据密文长度无效")
-    nonce = payload[:_NONCE_LEN]
-    mac = payload[_NONCE_LEN : _NONCE_LEN + _MAC_LEN]
-    ciphertext = payload[_NONCE_LEN + _MAC_LEN :]
-    enc_key, mac_key = _derive_keys(settings)
+    nonce = payload[:_NONCE_LEN_V1]
+    mac = payload[_NONCE_LEN_V1 : _NONCE_LEN_V1 + _MAC_LEN]
+    ciphertext = payload[_NONCE_LEN_V1 + _MAC_LEN :]
+    enc_key, mac_key = _derive_keys_v1(settings)
     expected_mac = hmac.new(mac_key, b"enc:v1:" + nonce + ciphertext, hashlib.sha256).digest()
     if not hmac.compare_digest(expected_mac, mac):
         raise ConnectorCryptoError("连接器凭据校验失败或已被篡改")
-    plaintext = _xor_bytes(ciphertext, _keystream(enc_key, nonce, len(ciphertext)))
+    return _xor_bytes(ciphertext, _keystream(enc_key, nonce, len(ciphertext)))
+
+
+def _decrypt_v2(raw_b64: str, *, settings: Settings) -> bytes:
+    try:
+        payload = base64.urlsafe_b64decode(raw_b64.encode("ascii"))
+    except Exception as exc:
+        raise ConnectorCryptoError("连接器凭据 Base64 解码失败") from exc
+    if len(payload) < _NONCE_LEN_V2 + 16:
+        raise ConnectorCryptoError("连接器凭据密文长度无效")
+    nonce = payload[:_NONCE_LEN_V2]
+    ciphertext = payload[_NONCE_LEN_V2:]
+    key = _derive_key_v2(settings)
+    try:
+        return AESGCM(key).decrypt(nonce, ciphertext, _AAD_V2)
+    except InvalidTag as exc:
+        raise ConnectorCryptoError("连接器凭据校验失败或已被篡改") from exc
+
+
+def decrypt_secrets(token: str | None, *, settings: Settings) -> dict[str, Any]:
+    """解密并校验连接器凭据（支持 `enc:v2:` AES-256-GCM 与旧版 `enc:v1:`）。"""
+    if not token:
+        return {}
+    if token.startswith(_TOKEN_PREFIX_V2):
+        plaintext = _decrypt_v2(token[len(_TOKEN_PREFIX_V2) :], settings=settings)
+    elif token.startswith(_TOKEN_PREFIX_V1):
+        plaintext = _decrypt_v1(token[len(_TOKEN_PREFIX_V1) :], settings=settings)
+    else:
+        raise ConnectorCryptoError("不支持的连接器凭据密文格式")
     try:
         parsed = json.loads(plaintext.decode("utf-8"))
     except Exception as exc:

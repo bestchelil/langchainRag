@@ -56,7 +56,8 @@ function onKeydown(e: KeyboardEvent) {
         multiple
         :min-collapsed-num="2"
         size="small"
-        placeholder="@ 选择关联知识库"
+        placeholder="选择关联知识库"
+        aria-label="选择关联知识库"
         class="kb-multi-select"
         @change="(v: unknown) => emit('update:selectedKbIds', Array.isArray(v) ? v.map(String) : [])"
       >
@@ -66,9 +67,10 @@ function onKeydown(e: KeyboardEvent) {
 
     <textarea
       :value="modelValue"
-      rows="2"
+      rows="3"
       class="wk-composer-textarea"
       :placeholder="t('chat.placeholder')"
+      :aria-label="t('chat.placeholder')"
       :disabled="loading"
       @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
       @keydown="onKeydown"
@@ -98,27 +100,30 @@ function onKeydown(e: KeyboardEvent) {
 
 <style scoped lang="less">
 .wk-composer {
-  border: 1px solid var(--td-component-border);
-  border-radius: 14px;
-  background: var(--td-bg-color-container);
-  padding: 10px 14px;
+  border: 1px solid var(--rh-hairline-strong);
+  background: var(--rh-card);
+  padding: 12px 14px 10px;
   box-shadow: var(--td-shadow-1);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  transition: border-color 150ms var(--ease-settle), box-shadow 150ms var(--ease-settle);
 
   &:focus-within {
-    border-color: var(--td-brand-color);
-    box-shadow: 0 0 0 3px var(--td-brand-color-focus);
+    border-color: var(--rh-ink);
+    box-shadow: 0 2px 0 var(--rh-accent), var(--td-shadow-2);
   }
+}
+:root[theme-mode="dark"] .wk-composer:focus-within {
+  border-color: var(--rh-orange);
 }
 .wk-composer-controls {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 10px;
   flex-wrap: wrap;
 }
 .kb-multi-select {
-  width: 240px;
+  width: 268px;
+  max-width: 100%;
 }
 .wk-composer-textarea {
   width: 100%;
@@ -128,18 +133,25 @@ function onKeydown(e: KeyboardEvent) {
   background: transparent;
   color: var(--td-text-color-primary);
   font-size: 14px;
-  line-height: 1.55;
+  line-height: 1.65;
   font-family: inherit;
+  &::placeholder {
+    color: var(--td-text-color-placeholder);
+  }
 }
 .wk-composer-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 6px;
+  padding-top: 8px;
+  margin-top: 4px;
+  border-top: 1px solid var(--td-component-stroke);
 }
 .char-hint {
-  font-size: 11.5px;
+  font-family: var(--app-font-family-mono);
+  font-size: 10.5px;
   color: var(--td-text-color-placeholder);
+  letter-spacing: 0.02em;
 }
 .composer-btns {
   display: flex;

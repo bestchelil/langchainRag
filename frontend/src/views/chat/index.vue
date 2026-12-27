@@ -174,7 +174,7 @@ async function handleKbUpdate(ids: string[]) {
     try {
       await updateChatSession(chatId.value, { knowledge_base_ids: ids });
     } catch {
-      /* ignore transient */
+      /* 忽略瞬时错误 */
     }
   }
 }
@@ -300,7 +300,7 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100dvh;
   overflow: hidden;
-  background: var(--td-bg-color-container);
+  background: var(--td-bg-color-page);
 }
 .chat-main {
   flex: 1;
@@ -308,28 +308,29 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   height: 100%;
+  background: transparent;
 }
 .chat-scroll-box {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 24px 28px 16px;
 }
 .msg-list {
-  width: min(840px, 100%);
+  width: min(820px, 100%);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
 }
 .mt-12 {
   margin-top: 12px;
 }
 .chat-composer-wrap {
-  padding: 10px 24px 18px;
-  background: var(--td-bg-color-container);
+  padding: 10px 28px 20px;
+  background: linear-gradient(to bottom, transparent, var(--rh-paper) 34%);
 }
 .chat-composer-inner {
-  width: min(840px, 100%);
+  width: min(820px, 100%);
   margin: 0 auto;
 }
 </style>

@@ -33,8 +33,8 @@ export default {
     emptySessions: "No chat history yet",
   },
   auth: {
-    title: "Sign in to Workspace",
-    subtitle: "Access your technical knowledge bases and reasoning workspace",
+    title: "Sign in",
+    subtitle: "Access your multi-domain knowledge bases, graph, and Q&A workspace",
     username: "Username",
     usernamePlaceholder: "Enter username",
     password: "Password",
@@ -45,10 +45,8 @@ export default {
   },
   knowledge: {
     title: "Knowledge Bases",
-    subtitle: "Manage isolated knowledge bases, ingestion, chunks, self-maintaining Wiki, graph, and connectors",
+    subtitle: "Manage document parsing, chunk indexing, knowledge graphs, auto Wiki, and connectors",
     create: "New Knowledge Base",
-    defaultLegacyName: "Default Document Base (Main RAG)",
-    defaultLegacyDesc: "Backed by /api/documents & /api/chunks shared pipeline with batch PDF/DOCX/TXT ingestion and hybrid RAG.",
     tabs: {
       documents: "Documents",
       chunks: "Chunks & Retrieval",
@@ -60,10 +58,10 @@ export default {
   },
   chat: {
     title: "Chat",
-    newChatTitle: "How can I help you today?",
-    newChatSubtitle: "Supports ReAct multi-step Agent (SSE thinking & tools) and Hybrid RAG quick Q&A",
+    newChatTitle: "What would you like to look up?",
+    newChatSubtitle: "Supports Hybrid RAG + Graph Q&A with citations and ReAct multi-step reasoning",
     modeReact: "ReAct Agent",
-    modeAsk: "Quick Hybrid RAG",
+    modeAsk: "RAG + Graph Q&A",
     placeholder: "Ask a question… Enter to send, Shift+Enter for newline",
     references: "References & Context",
     thinking: "Thinking Trace",

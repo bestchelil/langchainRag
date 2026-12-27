@@ -17,7 +17,10 @@ from backend.app.config import Settings, get_settings
 from backend.app.core.ports import LLMProvider, ToolCallingLLMProvider
 from backend.app.security import get_current_user
 from backend.app.services.agent import ReActAgentRunner, build_agent_tools
-from backend.app.services.graph_rag import MySQLGraphStore, extract_query_entities
+from backend.app.services.graph_rag import (
+    extract_query_entities,
+    get_graph_store,
+)
 from backend.app.services.isolated_milvus import IsolatedMilvusBackend
 from backend.app.services.knowledge_embedding import OpenAICompatibleEmbeddings
 from backend.app.services.model_factory import create_model
@@ -180,7 +183,7 @@ def _fallback_literal_bundle(
         if bool((kb.retrieval_config or {}).get("graph_enabled", default_g))
     ]
     if graph_kbs:
-        gstore = MySQLGraphStore(session)
+        gstore = get_graph_store(session, settings)
         terms = extract_query_entities(term)
         extra_cids: list[str] = []
         for kb in graph_kbs:
@@ -280,6 +283,16 @@ def _fallback_literal_bundle(
     )
 
 
+def _build_entity_llm(settings: Settings) -> LLMProvider | None:
+    if not bool(getattr(settings, "graph_query_entity_llm_enabled", True)):
+        return None
+    if not str(getattr(settings, "deepseek_api_key", "") or "").strip():
+        return None
+    return LangChainLLMProvider(
+        create_model(temperature=0.1, max_tokens=1024, settings=settings)
+    )
+
+
 def _build_chat_retriever(
     session: Session,
     settings: Settings,
@@ -300,8 +313,9 @@ def _build_chat_retriever(
         session=session,
         embeddings=embeddings,
         vector_store=backend,
-        graph_store=MySQLGraphStore(session),
+        graph_store=get_graph_store(session, settings),
         settings=settings,
+        entity_llm=_build_entity_llm(settings),
     )
 
 
@@ -327,7 +341,7 @@ def get_agent_runner_factory(
             else get_tool_calling_llm(settings=settings)
         )
         retriever = _build_chat_retriever(session, settings)
-        graph_store = MySQLGraphStore(session)
+        graph_store = get_graph_store(session, settings)
         tools = build_agent_tools(
             session=session,
             authorized_kb_ids=authorized_kb_ids,

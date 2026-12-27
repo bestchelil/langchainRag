@@ -19,7 +19,7 @@ const visible = computed(() => uiStore.showSettingsModal || route.path === "/pla
 
 const navItems = computed(() => [
   { key: "general", label: t("settings.general"), icon: "setting" },
-  { key: "mcp", label: "MCP 只读密钥", icon: "setting" },
+  { key: "mcp", label: "MCP 只读密钥", icon: "api" },
   { key: "system", label: t("settings.system"), icon: "server" },
 ]);
 
@@ -92,37 +92,45 @@ function close() {
   gap: 4px;
 }
 .settings-nav-title {
-  padding: 0 10px 10px;
-  font-size: 16px;
-  font-weight: 700;
+  padding: 0 10px 12px;
+  font-size: 17px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
 }
 .settings-nav-item {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 0;
-  border-radius: var(--app-radius-md);
   background: transparent;
   color: var(--td-text-color-secondary);
   font-size: 13px;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--app-motion-fast) ease, color var(--app-motion-fast) ease;
 
   &:hover {
     background: var(--td-bg-color-container-hover);
     color: var(--td-text-color-primary);
   }
   &.active {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-    font-weight: 600;
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
+    font-weight: 700;
+    box-shadow: inset 0 -3px var(--rh-accent);
   }
+}
+:root[theme-mode="dark"] .settings-nav-item.active {
+  background: var(--rh-orange);
+  color: #111214;
+  box-shadow: none;
 }
 .settings-header-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 800;
 }
 @media (max-width: 720px) {
   .settings-nav {

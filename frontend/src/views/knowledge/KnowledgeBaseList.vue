@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useI18n } from "vue-i18n";
 import { DialogPlugin, MessagePlugin } from "tdesign-vue-next";
@@ -18,11 +18,26 @@ const kbStore = useKnowledgeStore();
 const uiStore = useUIStore();
 
 const keyword = ref("");
+const clockHM = ref("00:00");
+const clockSec = ref("00");
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+function updateClock() {
+  const now = new Date();
+  clockHM.value = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  clockSec.value = String(now.getSeconds()).padStart(2, "0");
+}
 
 const filteredBases = computed(() => {
   const q = keyword.value.trim().toLowerCase();
   if (!q) return kbStore.bases;
   return kbStore.bases.filter((b) => `${b.name} ${b.id}`.toLowerCase().includes(q));
+});
+
+const meterCells = computed(() => {
+  const total = 6;
+  const active = Math.min(total, filteredBases.value.length);
+  return Array.from({ length: total }, (_, i) => i < active);
 });
 
 function openKb(id: string, tab = "documents") {
@@ -56,62 +71,112 @@ function handleDeleteKb(id: string, name: string) {
 }
 
 onMounted(async () => {
+  updateClock();
+  clockTimer = setInterval(updateClock, 1000);
   await kbStore.loadBases(true);
+});
+
+onBeforeUnmount(() => {
+  if (clockTimer !== null) clearInterval(clockTimer);
 });
 </script>
 
 <template>
   <div class="kb-list-container">
-    <div class="kb-list-content">
-      <!-- 顶部标题与操作栏（对齐 WeKnora KnowledgeBaseList.vue） -->
-      <div class="header">
-        <div class="header-title">
-          <div class="title-row">
-            <h2>
-              <span class="title-icon"><t-icon name="folder" size="20px" /></span>
-              {{ t("knowledge.title") }}
-            </h2>
-            <div class="header-actions">
-              <t-input
-                v-model="keyword"
-                clearable
-                placeholder="搜索知识库名称…"
-                class="search-input"
-              >
-                <template #prefix-icon><t-icon name="search" /></template>
-              </t-input>
-              <t-button
-                v-if="authStore.canUpload"
-                theme="primary"
-                @click="uiStore.openCreateKB()"
-              >
-                <template #icon><t-icon name="folder-add" /></template>
-                {{ t("knowledge.create") }}
-              </t-button>
+    <!-- 顶部莱茵 OS 档案台标头（品牌标题 + 分段刻度条 + 实时遥测时钟 + 轨道标尺） -->
+    <header class="kb-splash">
+      <div class="splash-orbital" aria-hidden="true">
+        <svg class="orbit-svg is-outer" viewBox="0 0 280 280" fill="none">
+          <circle cx="140" cy="140" r="130" stroke="currentColor" stroke-width="0.9" stroke-dasharray="2 7" />
+          <circle cx="140" cy="140" r="100" stroke="currentColor" stroke-width="0.7" opacity="0.55" />
+        </svg>
+        <svg class="orbit-svg is-inner" viewBox="0 0 280 280" fill="none">
+          <circle cx="140" cy="140" r="72" stroke="currentColor" stroke-width="1" stroke-dasharray="14 8" />
+          <rect x="208" y="136" width="7" height="7" fill="var(--rh-orange)" />
+          <rect x="65" y="136" width="7" height="7" fill="var(--rh-accent)" />
+        </svg>
+      </div>
+
+      <div class="kb-splash-inner">
+        <div class="page-header-text">
+          <div class="splash-meta">
+            <span class="rh-kicker">LANGCHAIN RAG</span>
+            <span class="rh-mono splash-path">KNOWLEDGE ARCHIVE / 01</span>
+          </div>
+          <h1 class="rh-aperture-title">{{ t("knowledge.title") }}<span class="rh-dot" aria-hidden="true"></span></h1>
+          <p class="header-subtitle">{{ t("knowledge.subtitle") }}</p>
+        </div>
+
+        <div class="splash-telemetry">
+          <div class="telemetry-metric">
+            <div class="metric-row">
+              <span class="metric-label">知识库节点</span>
+              <span class="metric-value rh-display tabular-nums">
+                <strong>{{ filteredBases.length }}</strong>
+                <small>/ {{ kbStore.bases.length }}</small>
+              </span>
+            </div>
+            <div class="rh-seg-meter" aria-hidden="true">
+              <i v-for="(on, i) in meterCells" :key="i" :class="{ 'is-on': on }"></i>
             </div>
           </div>
-          <p class="header-subtitle">{{ t("knowledge.subtitle") }}</p>
+
+          <div class="telemetry-clock rh-mono" aria-hidden="true">
+            <span class="t-hm rh-display">{{ clockHM }}</span>
+            <span class="t-sec">{{ clockSec }}</span>
+            <span class="t-led" />
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="kb-list-content">
+      <div class="list-toolbar">
+        <div class="toolbar-tabs">
+          <span class="toolbar-tab is-active">
+            全部知识库
+            <small class="rh-mono tabular-nums">{{ filteredBases.length }}</small>
+          </span>
+          <span class="toolbar-meta rh-mono">
+            NODES // {{ String(kbStore.bases.length).padStart(2, "0") }} ACTIVE
+          </span>
+        </div>
+
+        <div class="toolbar-right">
+          <t-input
+            v-model="keyword"
+            clearable
+            placeholder="搜索知识库名称或编号…"
+            class="search-input"
+            aria-label="搜索知识库"
+          >
+            <template #prefix-icon><t-icon name="search" /></template>
+          </t-input>
+          <t-button
+            v-if="authStore.canUpload"
+            theme="primary"
+            @click="uiStore.openCreateKB()"
+          >
+            <template #icon><t-icon name="folder-add" /></template>
+            {{ t("knowledge.create") }}
+          </t-button>
         </div>
       </div>
 
-      <!-- 隔离知识库列表 -->
-      <div class="section-header">
-        <t-icon name="book" size="15px" />
-        <span>知识库列表</span>
-        <span class="section-count">{{ filteredBases.length }}</span>
-      </div>
-
       <div v-if="kbStore.loading && kbStore.bases.length === 0" class="kb-card-wrap">
-        <div v-for="n in 3" :key="n" class="kb-card is-skeleton">
-          <t-skeleton animation="gradient" :row-col="[{ width: '60%', height: '20px' }, { width: '100%', height: '14px' }, { width: '80%', height: '14px' }]" />
+        <div v-for="n in 3" :key="n" class="kb-skel-row">
+          <t-skeleton
+            animation="gradient"
+            :row-col="[{ width: '36%', height: '20px' }, { width: '72%', height: '13px' }]"
+          />
         </div>
       </div>
 
       <EmptyState
         v-else-if="filteredBases.length === 0"
         icon="folder"
-        :title="keyword ? t('common.noResult') : '暂无隔离知识库'"
-        :description="keyword ? '尝试更换搜索关键词' : '点击右上角「新建知识库」创建支持独立文档、Wiki、知识图谱与 ReAct 对话的知识库'"
+        :title="keyword ? t('common.noResult') : '还没有知识库'"
+        :description="keyword ? '换个关键词试试，或清空筛选条件' : '新建知识库后，即可上传制度、手册、合同等多类文档并启用检索问答、知识图谱与自动 Wiki'"
       >
         <t-button v-if="keyword" variant="outline" @click="keyword = ''">清空搜索</t-button>
         <t-button v-else-if="authStore.canUpload" theme="primary" @click="uiStore.openCreateKB()">
@@ -119,63 +184,68 @@ onMounted(async () => {
         </t-button>
       </EmptyState>
 
-      <div v-else class="kb-card-wrap">
-        <div
-          v-for="kb in filteredBases"
+      <!-- 莱茵档案索引行（纯直角单层发丝线，悬停抽取微动效） -->
+      <ul v-else class="kb-directory">
+        <li
+          v-for="(kb, idx) in filteredBases"
           :key="kb.id"
-          class="kb-card"
-          @click="openKb(kb.id, 'documents')"
+          class="kb-row"
+          :style="{ animationDelay: `${Math.min(idx, 6) * 35}ms` }"
         >
-          <div class="card-header">
-            <div class="card-avatar"><t-icon name="book" size="18px" /></div>
-            <div class="card-title-group">
-              <h3 :title="kb.name">{{ kb.name }}</h3>
-              <span class="kb-id-text">{{ kb.id }}</span>
-            </div>
-            <div class="card-more" @click.stop>
-              <t-popup trigger="click" placement="bottom-right" overlayClassName="card-more-popup">
-                <t-button variant="text" size="small" shape="square" aria-label="更多操作">
-                  <t-icon name="ellipsis" size="16px" />
-                </t-button>
-                <template #content>
-                  <div class="popup-menu">
-                    <button type="button" class="popup-menu-item" @click="openKbChat(kb.id)">
-                      <t-icon name="chat" size="15px" />
-                      <span>基于此库对话</span>
-                    </button>
-                    <button type="button" class="popup-menu-item" @click="uiStore.openEditKB(kb.id)">
-                      <t-icon name="edit" size="15px" />
-                      <span>编辑信息</span>
-                    </button>
-                    <button type="button" class="popup-menu-item" @click="openKb(kb.id, 'settings')">
-                      <t-icon name="setting" size="15px" />
-                      <span>成员与设置</span>
-                    </button>
-                    <button
-                      v-if="authStore.canDelete"
-                      type="button"
-                      class="popup-menu-item is-danger"
-                      @click="handleDeleteKb(kb.id, kb.name)"
-                    >
-                      <t-icon name="delete" size="15px" />
-                      <span>删除知识库</span>
-                    </button>
-                  </div>
-                </template>
-              </t-popup>
-            </div>
-          </div>
+          <button
+            type="button"
+            class="kb-row-main"
+            @click="openKb(kb.id, 'documents')"
+          >
+            <span class="row-index rh-mono tabular-nums" aria-hidden="true">
+              {{ String(idx + 1).padStart(2, "0") }}
+            </span>
+            <span class="row-meta">
+              <span class="row-title" :title="kb.name">{{ kb.name }}</span>
+              <span class="row-id rh-mono">{{ kb.id }}</span>
+            </span>
+          </button>
 
-          <div class="card-bottom">
-            <div class="card-quick-actions" @click.stop>
-              <t-button size="small" variant="text" @click="openKb(kb.id, 'documents')">文档</t-button>
-              <t-button size="small" variant="text" @click="openKb(kb.id, 'chunks')">分块</t-button>
-              <t-button size="small" variant="text" @click="openKb(kb.id, 'graph')">图谱</t-button>
-              <t-button size="small" variant="text" theme="primary" @click="openKbChat(kb.id)">对话</t-button>
+          <div class="row-actions">
+            <div class="quick-links">
+              <button type="button" class="quick-link" @click="openKb(kb.id, 'documents')">文档</button>
+              <button type="button" class="quick-link" @click="openKb(kb.id, 'chunks')">分块</button>
+              <button type="button" class="quick-link" @click="openKb(kb.id, 'graph')">图谱</button>
+              <button type="button" class="quick-link" @click="openKb(kb.id, 'wiki')">Wiki</button>
+              <t-button size="small" variant="outline" theme="primary" @click="openKbChat(kb.id)">
+                对话
+              </t-button>
             </div>
+
+            <t-popup trigger="click" placement="bottom-right" overlayClassName="card-more-popup">
+              <t-button variant="text" size="small" shape="square" :aria-label="`更多操作 ${kb.name}`">
+                <t-icon name="ellipsis" size="16px" />
+              </t-button>
+              <template #content>
+                <div class="popup-menu">
+                  <button type="button" class="popup-menu-item" @click="uiStore.openEditKB(kb.id)">
+                    <t-icon name="edit" size="15px" />
+                    <span>编辑信息</span>
+                  </button>
+                  <button type="button" class="popup-menu-item" @click="openKb(kb.id, 'settings')">
+                    <t-icon name="setting" size="15px" />
+                    <span>成员与设置</span>
+                  </button>
+                  <button
+                    v-if="authStore.canDelete"
+                    type="button"
+                    class="popup-menu-item is-danger"
+                    @click="handleDeleteKb(kb.id, kb.name)"
+                  >
+                    <t-icon name="delete" size="15px" />
+                    <span>删除知识库</span>
+                  </button>
+                </div>
+              </template>
+            </t-popup>
           </div>
-        </div>
-      </div>
+        </li>
+      </ul>
     </div>
 
     <KnowledgeBaseEditorModal @saved="(id) => openKb(id)" />
@@ -185,159 +255,393 @@ onMounted(async () => {
 <style scoped lang="less">
 .kb-list-container {
   min-height: 100%;
-  background: var(--td-bg-color-page);
-  padding: 28px 32px;
 }
-.kb-list-content {
-  max-width: 1320px;
-  margin: 0 auto;
+
+.kb-splash {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-bottom: 1px solid var(--rh-hairline-strong);
+  background: var(--rh-card);
 }
-.header {
-  margin-bottom: 24px;
+
+.splash-orbital {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
 }
-.title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  h2 {
-    margin: 0;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--td-text-color-primary);
+
+.orbit-svg {
+  position: absolute;
+  right: 26%;
+  top: 50%;
+  width: 240px;
+  height: auto;
+  margin-top: -120px;
+  color: var(--rh-ink);
+  opacity: 0.14;
+
+  &.is-outer {
+    animation: rh-orbit-cw 64s linear infinite;
+  }
+  &.is-inner {
+    opacity: 0.24;
+    animation: rh-orbit-ccw 44s linear infinite;
   }
 }
-.title-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--td-brand-color-light);
-  color: var(--td-brand-color);
-  display: grid;
-  place-items: center;
+
+.kb-splash-inner {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: 26px 36px 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
 }
-.header-subtitle {
-  margin: 6px 0 0;
-  font-size: 13.5px;
-  color: var(--td-text-color-secondary);
+
+.page-header-text {
+  max-width: min(560px, 100%);
 }
-.header-actions {
+
+.splash-meta {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.search-input {
-  width: 240px;
+  margin-bottom: 10px;
 }
 
-.section-header {
+.splash-path {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--rh-mute);
+}
+
+.page-header-text h1 {
+  margin: 0 0 8px;
+  font-family: var(--app-font-display);
+  font-size: clamp(28px, 3vw, 44px);
+  line-height: 1.05;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  color: var(--rh-ink);
+}
+
+.header-subtitle {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--rh-ink-soft);
+}
+
+.splash-telemetry {
+  display: flex;
+  align-items: flex-end;
+  gap: 32px;
+  flex-wrap: wrap;
+}
+
+.telemetry-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 120px;
+}
+
+.metric-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.metric-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rh-ink-soft);
+}
+
+.metric-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  strong {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--rh-ink);
+  }
+  small {
+    font-family: var(--app-font-family-mono);
+    font-size: 11px;
+    color: var(--rh-mute);
+  }
+}
+
+.telemetry-clock {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--rh-ink);
+}
+
+.t-hm {
+  font-size: clamp(30px, 2.8vw, 42px);
+  font-weight: 400;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
+}
+
+.t-sec {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--rh-orange-deep);
+}
+
+.t-led {
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  background: var(--rh-accent);
+  align-self: center;
+  animation: rh-led-pulse 2.2s ease-in-out infinite;
+}
+
+.kb-list-content {
+  max-width: 1260px;
+  margin: 0 auto;
+  padding: 22px 36px 48px;
+}
+
+.list-toolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--rh-ink);
+}
+
+.toolbar-tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 18px 0 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--td-text-color-secondary);
+  gap: 16px;
 }
-.section-count {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--td-bg-color-secondarycontainer);
-  font-size: 11px;
+
+.toolbar-tab {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 9px 14px;
+  font-size: 13.5px;
+  font-weight: 700;
+  background: var(--rh-ink);
+  color: var(--rh-ink-inverse);
+
+  small {
+    font-size: 11px;
+    color: var(--rh-accent);
+  }
+}
+
+:root[theme-mode="dark"] .toolbar-tab {
+  background: var(--rh-card);
+  color: var(--rh-ink);
+  border: 1px solid var(--rh-hairline-strong);
+  border-bottom: 0;
+  box-shadow: inset 0 -2px var(--rh-orange);
+}
+
+.toolbar-meta {
+  font-size: 10.5px;
+  color: var(--rh-mute);
+  letter-spacing: 0.08em;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.search-input {
+  width: 240px;
+  max-width: 100%;
 }
 
 .kb-card-wrap {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 16px;
-}
-.kb-card {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 18px 20px;
-  border-radius: var(--app-radius-xl);
-  background: var(--td-bg-color-container);
-  border: 1px solid var(--td-component-stroke);
-  cursor: pointer;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
 
-  &:hover:not(.is-skeleton) {
-    border-color: var(--td-brand-color);
-    box-shadow: var(--td-shadow-1);
-    transform: translateY(-1px);
-  }
-  &.is-legacy {
-    border-color: color-mix(in srgb, var(--td-brand-color) 35%, var(--td-component-stroke));
-  }
+.kb-skel-row {
+  padding: 18px 8px;
+  border-bottom: 1px solid var(--rh-hairline);
 }
-.card-header {
+
+.kb-directory {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kb-row {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 15px 12px;
+  margin-top: 6px;
+  background: var(--rh-card);
+  border: 1px solid var(--rh-hairline);
+  border-bottom-color: var(--rh-hairline-strong);
+  animation: rh-row-enter 0.3s var(--ease-settle) both;
+  transition: background-color 160ms var(--ease-settle), border-color 160ms var(--ease-settle), box-shadow 160ms var(--ease-settle);
+
+  &:hover {
+    border-color: var(--rh-ink);
+    box-shadow: var(--td-shadow-1);
+    .row-index {
+      background: var(--rh-ink);
+      color: var(--rh-accent);
+    }
+    .row-meta {
+      transform: translateX(4px);
+    }
+    .row-title {
+      text-decoration: underline;
+      text-decoration-color: var(--rh-accent);
+      text-decoration-thickness: 2px;
+      text-underline-offset: 4px;
+    }
+  }
 }
-.card-avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background: var(--td-bg-color-secondarycontainer);
-  color: var(--td-text-color-secondary);
+
+:root[theme-mode="dark"] .kb-row:hover {
+  border-color: var(--rh-orange);
+  .row-index {
+    background: var(--rh-orange);
+    color: #111214;
+  }
+}
+
+.kb-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.row-index {
+  width: 36px;
+  height: 36px;
+  background: var(--rh-tab);
+  color: var(--rh-mute);
+  font-family: var(--app-font-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
   display: grid;
   place-items: center;
   flex-shrink: 0;
-  &.is-green {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
-  }
+  transition: background-color 160ms var(--ease-settle), color 160ms var(--ease-settle);
 }
-.card-title-group {
-  flex: 1;
+
+.row-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
   min-width: 0;
-  h3 {
-    margin: 0 0 4px;
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--td-text-color-primary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  transition: transform 180ms var(--ease-settle);
+}
+
+.row-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--rh-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.row-id {
+  font-size: 11px;
+  color: var(--rh-mute);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.quick-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-link {
+  border: 0;
+  background: transparent;
+  padding: 5px 9px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--rh-ink-soft);
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-settle), color 140ms var(--ease-settle);
+
+  &:hover {
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
   }
 }
-.kb-id-text {
-  font-family: var(--app-font-family-mono);
-  font-size: 11px;
-  color: var(--td-text-color-placeholder);
-}
-.card-desc {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--td-text-color-secondary);
-  line-height: 1.55;
-}
-.card-bottom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--td-component-stroke);
-  flex-wrap: wrap;
-}
-.card-stats {
-  display: flex;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--td-text-color-placeholder);
-}
-.card-quick-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin-left: auto;
+
+@media (max-width: 900px) {
+  .splash-orbital {
+    display: none;
+  }
+  .kb-splash-inner,
+  .kb-list-content {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .kb-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .row-actions {
+    justify-content: space-between;
+    padding-top: 8px;
+    border-top: 1px dashed var(--rh-hairline);
+  }
+  .quick-links {
+    flex-wrap: wrap;
+  }
+  .toolbar-meta {
+    display: none;
+  }
 }
 </style>

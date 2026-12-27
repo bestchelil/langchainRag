@@ -1,0 +1,62 @@
+# langchainRag Docker Compose 生产环境覆盖配置
+# 用法：
+#   cp .env.example .env  # 填入强密码
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# 相比开发基线（docker-compose.yml）：
+# 1. 移除 .:/app 源码挂载，运行不可变镜像构建产物（保留上传与资产持久化命名卷）；
+# 2. 强制要求通过环境变量注入强密钥，杜绝默认弱密码；
+# 3. 关闭宿主机直连数据库/Redis/Milvus/gRPC 端口暴露（仅暴露 frontend 80 入口）。
+
+services:
+  mysql:
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置强密码 MYSQL_ROOT_PASSWORD}
+    ports: []
+
+  redis:
+    ports: []
+
+  milvus:
+    ports: []
+
+  api:
+    volumes:
+      - app_data:/app/backend/data
+    environment:
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:?请设置强密码 MYSQL_ROOT_PASSWORD}@mysql:3306/gov_rag?charset=utf8mb4
+      DEBUG: "false"
+      RELOAD: "false"
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+
+  worker:
+    volumes:
+      - app_data:/app/backend/data
+    environment:
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:?请设置强密码 MYSQL_ROOT_PASSWORD}@mysql:3306/gov_rag?charset=utf8mb4
+    restart: unless-stopped
+
+  beat:
+    volumes: []
+    environment:
+      DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:?请设置强密码 MYSQL_ROOT_PASSWORD}@mysql:3306/gov_rag?charset=utf8mb4
+    restart: unless-stopped
+
+  docreader:
+    volumes: []
+    ports: []
+    restart: unless-stopped
+
+  neo4j:
+    environment:
+      NEO4J_AUTH: "${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:?请设置强密码 NEO4J_PASSWORD}"
+    ports: []
+    restart: unless-stopped
+
+  frontend:
+    restart: unless-stopped
+
+volumes:
+  app_data:

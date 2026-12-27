@@ -18,7 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
+    """升级表结构。"""
     op.create_table(
         "data_source_connector",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -134,7 +134,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
+    """降级表结构。"""
     op.drop_index(op.f("ix_connector_sync_job_knowledge_base_id"), table_name="connector_sync_job")
     op.drop_index(op.f("ix_connector_sync_job_connector_id"), table_name="connector_sync_job")
     op.drop_index("ix_sync_job_kb_conn_created", table_name="connector_sync_job")

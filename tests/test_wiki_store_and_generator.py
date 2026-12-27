@@ -283,7 +283,7 @@ def test_ingest_protects_human_edited_and_isolates_page_failures(db_session: Ses
 
     assert stats.skipped_human_edited == 1
     assert stats.failed_pages == 1
-    assert stats.created_pages >= 2  # summary + kb-index
+    assert stats.created_pages >= 2  # 摘要页 + kb-index 索引页
 
     db_session.refresh(human_page)
     assert human_page.content == "人类专家编写的权威结论，严禁自动覆盖。"

@@ -83,7 +83,7 @@ def cron_matches(expr: str, dt: datetime) -> bool:
     raw_dows = _parse_cron_field(parts[4], name="weekday", min_val=0, max_val=7)
     dows = {0 if d == 7 else d for d in raw_dows}
 
-    # Python weekday(): Monday=0..Sunday=6 -> Cron: Sunday=0, Monday=1..Saturday=6
+    # Python weekday()：周一=0..周日=6 -> Cron：周日=0、周一=1..周六=6
     cron_dow = (dt_utc.weekday() + 1) % 7
     return (
         dt_utc.minute in minutes

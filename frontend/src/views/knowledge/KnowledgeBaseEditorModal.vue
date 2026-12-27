@@ -83,7 +83,7 @@ async function handleSave() {
     @close="uiStore.closeKBEditor()"
   >
     <t-loading :loading="loading">
-      <t-form layout="vertical">
+      <t-form label-align="top">
         <t-form-item label="知识库名称" requiredMark>
           <t-input v-model="name" maxlength="200" placeholder="例如：ESP32-S3 技术文档库" />
         </t-form-item>

@@ -1,6 +1,6 @@
 # langchainRag 多知识库 RAG + Graph 平台文档中心
 
-> 基于腾讯开源项目 [WeKnora](https://github.com/Tencent/WeKnora) 设计思路构建的模块化多知识库 RAG + Graph 知识平台。  
+> 参考腾讯开源项目 [WeKnora](https://github.com/Tencent/WeKnora) 架构思想构建的模块化多知识库 RAG + Graph 知识平台。  
 > 开发原则：**架构先行 · 文档驱动 · 分阶段实现 · 小步验证**
 
 ---
@@ -11,25 +11,30 @@
 | --- | --- | --- | --- |
 | Phase 1（规划） | 项目分析与整体架构设计 | ✅ 已完成并确认 | `docs/01-架构设计/*` |
 | **Phase 0** | **工程基线清理、迁移/测试重建与 PDF 识别评测** | ✅ 已完成 | `migrations/`、`tests/`、[PDF对比报告](./02-模块开发设计/00-PDF解析引擎实测对比报告.md) |
-| **Phase 1** | **独立文档解析组件（`docparser`）抽离与封装** | ✅ 已完成（已清理全部 5 个旧解析过渡文件） | [01-Phase1-独立文档解析组件docparser设计.md](./02-模块开发设计/01-Phase1-独立文档解析组件docparser设计.md) |
-| **Phase 2** | **多知识库管理与异步增量入库流水线** | ✅ 后端已实现并验证（前端 UI 已同步，构建待补跑） | [02-Phase2-多知识库管理与异步增量入库流水线设计.md](./02-模块开发设计/02-Phase2-多知识库管理与异步增量入库流水线设计.md) |
-| **Phase 3** | **混合检索、Rerank 与 RAG 问答闭环（含流式对话）** | ✅ 已完成并验证（47 项单测 / `ruff` / `pyrefly` / `vue-tsc` 全通过；`vite build` 打包耗时待单独排查） | [03-Phase3-混合检索Rerank与RAG问答设计.md](./02-模块开发设计/03-Phase3-混合检索Rerank与RAG问答设计.md) |
-| **Phase 4** | **GraphRAG 构建与 RAG + Graph 融合检索** | ✅ 已完成并验证（55 项单测 / `ruff` / `pyrefly` / `vue-tsc` 全通过） | [04-Phase4-GraphRAG构建与融合检索设计.md](./02-模块开发设计/04-Phase4-GraphRAG构建与融合检索设计.md) |
-| **Phase 5** | **系统级验收、对账运维、部署冒烟与扩展预留验证** | ✅ 已完成并验证（67 项单测 / 82.79% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)、[06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md) |
-| **二期 Ext-1** | **ReAct 原生 Tool Calling Agent 接入** | ✅ 已完成并验证（72 项单测 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md) |
-| **二期 Ext-2** | **Auto-Wiki 知识维基引擎** | ✅ 已完成并验证（`pytest --cov` / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [08-二期-AutoWiki知识维基引擎设计.md](./02-模块开发设计/08-二期-AutoWiki知识维基引擎设计.md) |
-| **二期 Ext-3A** | **外部数据源 Connectors 自动增量同步** | ✅ 已完成并验证（98 项单测 / 82.88% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [09-二期-Connectors外部数据源同步设计.md](./02-模块开发设计/09-二期-Connectors外部数据源同步设计.md) |
-| **二期 Ext-3B** | **云存储/协同平台 Connectors 与定时调度** | ✅ 已完成并验证（102 项单测 / 81.76% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [10-二期-Connectors云存储与定时调度设计.md](./02-模块开发设计/10-二期-Connectors云存储与定时调度设计.md) |
-| **二期 Ext-3C** | **MCP Server 与 IM Channels 接入** | ✅ 已完成并验证（105 项单测 / 81.92% 覆盖率 / `ruff` / `pyrefly` / `vue-tsc` & `vite build` 全通过） | [11-二期-MCP服务与IM渠道接入设计.md](./02-模块开发设计/11-二期-MCP服务与IM渠道接入设计.md) |
+| **Phase 1** | **独立文档解析组件（`docparser`）抽离与封装** | ✅ 已完成 | [01-Phase1-独立文档解析组件docparser设计.md](./02-模块开发设计/01-Phase1-独立文档解析组件docparser设计.md) |
+| **Phase 2** | **多知识库管理与异步增量入库流水线** | ✅ 已完成 | [02-Phase2-多知识库管理与异步增量入库流水线设计.md](./02-模块开发设计/02-Phase2-多知识库管理与异步增量入库流水线设计.md) |
+| **Phase 3** | **混合检索、Rerank 与 RAG 问答闭环（含流式对话）** | ✅ 已完成 | [03-Phase3-混合检索Rerank与RAG问答设计.md](./02-模块开发设计/03-Phase3-混合检索Rerank与RAG问答设计.md) |
+| **Phase 4** | **GraphRAG 构建与 RAG + Graph 融合检索** | ✅ 已完成 | [04-Phase4-GraphRAG构建与融合检索设计.md](./02-模块开发设计/04-Phase4-GraphRAG构建与融合检索设计.md) |
+| **Phase 5** | **系统级验收、对账运维、部署冒烟与扩展预留验证** | ✅ 已完成 | [05-Phase5-系统级验收与扩展预留设计.md](./02-模块开发设计/05-Phase5-系统级验收与扩展预留设计.md)、[06-二期扩展接入规范.md](./02-模块开发设计/06-二期扩展接入规范.md) |
+| **二期 Ext-1** | **ReAct 原生 Tool Calling Agent 接入** | ✅ 已完成 | [07-二期-ReAct原生ToolCallingAgent设计.md](./02-模块开发设计/07-二期-ReAct原生ToolCallingAgent设计.md) |
+| **二期 Ext-2** | **Auto-Wiki 知识维基引擎** | ✅ 已完成 | [08-二期-AutoWiki知识维基引擎设计.md](./02-模块开发设计/08-二期-AutoWiki知识维基引擎设计.md) |
+| **二期 Ext-3A** | **外部数据源 Connectors 自动增量同步** | ✅ 已完成 | [09-二期-Connectors外部数据源同步设计.md](./02-模块开发设计/09-二期-Connectors外部数据源同步设计.md) |
+| **二期 Ext-3B** | **云存储/协同平台 Connectors 与定时调度** | ✅ 已完成 | [10-二期-Connectors云存储与定时调度设计.md](./02-模块开发设计/10-二期-Connectors云存储与定时调度设计.md) |
+| **二期 Ext-3C** | **MCP Server 与 IM Channels 接入** | ✅ 已完成 | [11-二期-MCP服务与IM渠道接入设计.md](./02-模块开发设计/11-二期-MCP服务与IM渠道接入设计.md) |
+| **二期 Ext-4** | **统一异步任务进度跟踪与可视化（`kb_job`）** | ✅ 已完成（迁移 `d8e4a1f2c905`） | [12-统一异步任务进度跟踪与可视化设计.md](./02-模块开发设计/12-统一异步任务进度跟踪与可视化设计.md) |
+| **二期 Ext-5** | **WeKnora 图谱全链路复刻（双后端 + 单阶段 + 交互画布）** | ✅ 已完成（迁移 `e9f1b2c3d406`，全量统一经 `get_graph_store()` 路由） | [13-WeKnora图谱全链路复刻设计.md](./02-模块开发设计/13-WeKnora图谱全链路复刻设计.md) |
+| **二期 Ext-6** | **图谱抽取与 Auto-Wiki 性能优化及独立模型配置** | ✅ 已完成（多账号池 + 指数退避冷却） | [14-图谱抽取与Auto-Wiki性能优化设计.md](./02-模块开发设计/14-图谱抽取与Auto-Wiki性能优化设计.md) |
+| **二期 Ext-7** | **Auto-Wiki 与图谱断点续传、锁泄漏与质量修复** | ✅ 已完成并全量验收（7,873 实体 / 12,587 关系 / 29 页零坏页 Wiki） | [15-Auto-Wiki与图谱断点续传及质量修复设计.md](./02-模块开发设计/15-Auto-Wiki与图谱断点续传及质量修复设计.md) |
+| **收尾加固** | **Bug/静态检查清零、AES-256-GCM、Redis 防重放、生产 Compose、RAG 评测框架与学习文档** | ✅ 已完成 | [README.md](../README.md)、[eval/README.md](../eval/README.md)、[03-学习指南](./03-学习指南/01-零基础看懂这个项目（大白话总览）.md) |
 
 ---
 
-## 二、已确认的核心架构决策（2026-12-09）
+## 二、已确认的核心架构决策
 
-1. **旧单库下线时机**：在 **Phase 0** 即把旧单库业务路由（`/api/documents`、`/api/chunks`、`/api/ask`）和前端 `__default_legacy__` 从应用入口下线，同时妥善保留其中有价值的文档识别与安全校验代码供 Phase 1 抽离。
-2. **非第一阶段模块处理**：对当前与 RAG + Graph 核心主线无关或尚属半成品的接口（`wiki`、`wiki_pages`、`connectors`、`channels`、`mcp_server`、`agent` 等）在 **Phase 0** 物理归档/移除入口，保持核心工程极简；后续阶段再按扩展接口重新接入。
-3. **数据库迁移与测试基线**：彻底重建一套干净的初始 Alembic 迁移脚本与核心自动化测试套件，不直接沿用历史碎片化迁移链。
-4. **PDF 解析路线验证**：先对旧单库自带的 PDF 识别能力（PyMuPDF 版面块识别 + `pdfchain`）在本地样本上做实测基线，再对比外部独立部署的 WeKnora `docreader` 服务，以此决定 `docparser` 默认主力引擎策略。
+1. **旧单库下线**：早期单库路由（`/api/documents`、`/api/chunks`、`/api/ask`）已彻底下线，全面切换为多知识库隔离架构。
+2. **Ports 抽象与双后端**：向量存储、重排、大模型与图谱存储统一抽象在 `backend/app/core/ports.py`；图谱默认使用 MySQL，所有业务与 MCP/Agent 入口统一走 `get_graph_store()` 切换 Neo4j。
+3. **生产安全与可观测基线**：连接器/IM 凭据默认采用 AES-256-GCM（`enc:v2:`，兼容旧版 `enc:v1:`），IM 回调防重放支持 Redis `SET NX EX`（故障回退内存），Prometheus HTTP 指标采用路由模板防高基数，生产部署使用 `docker-compose.prod.yml` 不可变镜像与强密钥校验。
+4. **文档与评测配套**：根目录 `README.md` 已重写对齐 v2.0；`eval/` 提供离线回归与线上真实 KB 双模评测；`docs/03-学习指南/` 提供大白话总览与 7 天读懂/面试路线。
 
 ---
 
@@ -55,3 +60,14 @@
 - [09-二期-Connectors外部数据源同步设计.md](./02-模块开发设计/09-二期-Connectors外部数据源同步设计.md)
 - [10-二期-Connectors云存储与定时调度设计.md](./02-模块开发设计/10-二期-Connectors云存储与定时调度设计.md)
 - [11-二期-MCP服务与IM渠道接入设计.md](./02-模块开发设计/11-二期-MCP服务与IM渠道接入设计.md)
+- [12-统一异步任务进度跟踪与可视化设计.md](./02-模块开发设计/12-统一异步任务进度跟踪与可视化设计.md)
+- [13-WeKnora图谱全链路复刻设计.md](./02-模块开发设计/13-WeKnora图谱全链路复刻设计.md)
+- [14-图谱抽取与Auto-Wiki性能优化设计.md](./02-模块开发设计/14-图谱抽取与Auto-Wiki性能优化设计.md)
+- [15-Auto-Wiki与图谱断点续传及质量修复设计.md](./02-模块开发设计/15-Auto-Wiki与图谱断点续传及质量修复设计.md)
+
+### 03-学习指南（大白话版）
+- [01-零基础看懂这个项目（大白话总览）.md](./03-学习指南/01-零基础看懂这个项目（大白话总览）.md)
+- [02-动手学与面试通关路线.md](./03-学习指南/02-动手学与面试通关路线.md)
+
+### 评测指南
+- [eval/README.md](../eval/README.md)

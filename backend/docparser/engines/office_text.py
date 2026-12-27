@@ -1,7 +1,8 @@
-"""本地多格式解析引擎：TXT / Markdown / HTML / DOCX / XLSX / 图片。"""
+"""本地简单文本与 Office 解析引擎（参考 WeKnora SimpleFormatReader + 本地 Office/图片解析）。"""
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -18,7 +19,27 @@ _IMAGE_MIME_BY_EXT = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tiff": "image/tiff",
 }
+
+SIMPLE_EXTENSIONS = frozenset(
+    {
+        ".txt",
+        ".md",
+        ".markdown",
+        ".csv",
+        ".json",
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".tiff",
+    }
+)
 
 
 class _HtmlTextExtractor(HTMLParser):
@@ -47,15 +68,24 @@ class _HtmlTextExtractor(HTMLParser):
         return re.sub(r"\n{3,}", "\n\n", joined).strip()
 
 
-def _parse_text(item: ValidatedInput) -> ParsedDocument:
-    text = item.content.decode("utf-8").strip()
+def _decode_text_bytes(raw: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _parse_text(item: ValidatedInput, *, engine_name: str = "local-text") -> ParsedDocument:
+    text = _decode_text_bytes(item.content).strip()
     if not text:
         raise InvalidDocumentError("文本文档内容为空")
     span = SourceSpan(0, len(text), json.dumps({"type": "text", "page": 1}))
     block = ParsedBlock(block_type="text", content=text, page=1, start=0, end=len(text))
     return ParsedDocument(
         markdown=text,
-        metadata={"engine": "local-text"},
+        metadata={"engine": engine_name},
         sources=(span,),
         images=(),
         blocks=(block,),
@@ -63,9 +93,65 @@ def _parse_text(item: ValidatedInput) -> ParsedDocument:
     )
 
 
+def _parse_csv(item: ValidatedInput, *, engine_name: str = "simple") -> ParsedDocument:
+    raw_text = _decode_text_bytes(item.content).strip()
+    if not raw_text:
+        raise InvalidDocumentError("CSV 文档内容为空")
+    reader = csv.reader(io.StringIO(raw_text))
+    rows = [
+        [cell.strip().replace("\n", " ").replace("|", "\\|") for cell in row]
+        for row in reader
+        if any(cell.strip() for cell in row)
+    ]
+    if not rows:
+        raise InvalidDocumentError("CSV 文档未提取到有效单元格")
+    width = max(len(r) for r in rows)
+    norm = [r + [""] * (width - len(r)) for r in rows]
+    lines = [
+        "| " + " | ".join(norm[0]) + " |",
+        "| " + " | ".join("---" for _ in norm[0]) + " |",
+        *("| " + " | ".join(r) + " |" for r in norm[1:]),
+    ]
+    markdown = "\n".join(lines)
+    span = SourceSpan(0, len(markdown), json.dumps({"type": "csv", "page": 1}))
+    return ParsedDocument(
+        markdown=markdown,
+        metadata={"engine": engine_name, "row_count": str(len(rows))},
+        sources=(span,),
+        images=(),
+        blocks=(
+            ParsedBlock(block_type="table", content=markdown, page=1, start=0, end=len(markdown)),
+        ),
+        source_sha256=item.sha256,
+    )
+
+
+def _parse_json(item: ValidatedInput, *, engine_name: str = "simple") -> ParsedDocument:
+    raw_text = _decode_text_bytes(item.content).strip()
+    if not raw_text:
+        raise InvalidDocumentError("JSON 文档内容为空")
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise InvalidDocumentError("JSON 文件语法无效") from exc
+    pretty = json.dumps(parsed, ensure_ascii=False, indent=2)
+    markdown = f"```json\n{pretty}\n```"
+    span = SourceSpan(0, len(markdown), json.dumps({"type": "json", "page": 1}))
+    return ParsedDocument(
+        markdown=markdown,
+        metadata={"engine": engine_name},
+        sources=(span,),
+        images=(),
+        blocks=(
+            ParsedBlock(block_type="code", content=markdown, page=1, start=0, end=len(markdown)),
+        ),
+        source_sha256=item.sha256,
+    )
+
+
 def _parse_html(item: ValidatedInput) -> ParsedDocument:
     parser = _HtmlTextExtractor()
-    parser.feed(item.content.decode("utf-8"))
+    parser.feed(_decode_text_bytes(item.content))
     parser.close()
     text = parser.text()
     if not text:
@@ -211,8 +297,9 @@ def _parse_xlsx(item: ValidatedInput) -> ParsedDocument:
     )
 
 
-def _parse_image(item: ValidatedInput) -> ParsedDocument:
-    mime = _IMAGE_MIME_BY_EXT[item.ext]
+def _parse_image(item: ValidatedInput, *, engine_name: str = "local-image") -> ParsedDocument:
+    ext = item.resolved_ext()
+    mime = _IMAGE_MIME_BY_EXT[ext]
     name = Path(item.filename).name
     safe_ref = f"upload/{name}"
     md = f"![{Path(name).stem}]({safe_ref})"
@@ -226,7 +313,7 @@ def _parse_image(item: ValidatedInput) -> ParsedDocument:
     span = SourceSpan(0, len(md), json.dumps({"type": "image", "page": 1}))
     return ParsedDocument(
         markdown=md,
-        metadata={"engine": "local-image"},
+        metadata={"engine": engine_name, "image_source_type": "standalone_image"},
         sources=(span,),
         images=(image,),
         blocks=(ParsedBlock(block_type="image", content=md, page=1, start=0, end=len(md)),),
@@ -234,13 +321,35 @@ def _parse_image(item: ValidatedInput) -> ParsedDocument:
     )
 
 
+class SimpleFormatEngine:
+    """WeKnora SimpleFormatReader 的 Python 对等实现：纯文本/CSV/JSON/图片零外部依赖解析。"""
+
+    def parse(self, item: ValidatedInput, config: ParserConfig) -> ParsedDocument:
+        _ = config
+        ext = item.resolved_ext()
+        if ext in {".txt", ".md", ".markdown"}:
+            return _parse_text(item, engine_name="simple")
+        if ext == ".csv":
+            return _parse_csv(item, engine_name="simple")
+        if ext == ".json":
+            return _parse_json(item, engine_name="simple")
+        if ext in _IMAGE_MIME_BY_EXT:
+            return _parse_image(item, engine_name="simple")
+        raise UnsupportedFormatError(f"SimpleFormatEngine 不支持扩展名: {ext}")
+
+
 class OfficeTextLocalEngine:
     """本地非 PDF 格式统一解析引擎。"""
 
     def parse(self, item: ValidatedInput, config: ParserConfig) -> ParsedDocument:
-        ext = item.ext
+        _ = config
+        ext = item.resolved_ext()
         if ext in {".txt", ".md", ".markdown"}:
             return _parse_text(item)
+        if ext == ".csv":
+            return _parse_csv(item, engine_name="local-csv")
+        if ext == ".json":
+            return _parse_json(item, engine_name="local-json")
         if ext in {".html", ".htm"}:
             return _parse_html(item)
         if ext == ".docx":
@@ -249,4 +358,6 @@ class OfficeTextLocalEngine:
             return _parse_xlsx(item)
         if ext in _IMAGE_MIME_BY_EXT:
             return _parse_image(item)
-        raise UnsupportedFormatError(f"OfficeTextLocalEngine 不支持扩展名: {ext}")
+        raise UnsupportedFormatError(
+            f"本地引擎暂不支持扩展名 {ext}，请配置 docreader / markitdown / mineru 引擎"
+        )

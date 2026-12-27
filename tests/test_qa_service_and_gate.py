@@ -198,7 +198,7 @@ def test_qa_service_streams_tokens_clarification_and_fallback(db_session: Sessio
     assert events[-1]["data"]["status"] == "generated"
     assert "RGB LED" in events[-1]["data"]["answer"]
     # 验证历史与检索上下文均已传入 LLM
-    assert len(llm.seen_messages[0]) == 4  # system + 2 history + user
+    assert len(llm.seen_messages[0]) == 4  # 系统提示 + 2 条历史消息 + 用户提问
     assert "完整父块" in llm.seen_messages[0][0]["content"]
 
     # 测试澄清分支

@@ -1,4 +1,4 @@
-"""Tests for Phase 2 two-stage ingestion, incremental vectorization, async worker & retry."""
+"""Phase 2 两阶段入库、增量向量化、异步 Worker 与重试机制测试。"""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ def test_sync_upload_incremental_indexing_generation_filter_and_assets(
         client, monkeypatch, embeddings=embeddings, store=store, asset_dir=tmp_path / "assets"
     )
 
-    # Mock parse_document to emit one markdown page + one image for asset URL checks
+    # 模拟 parse_document 输出 1 个 Markdown 页面与 1 张图片以校验资产 URL
     fake_png = b"\x89PNG\r\n\x1a\n" + b"0" * 16
 
     def _fake_parse(content: bytes, *, filename: str, config=None) -> ParsedDocument:
@@ -159,7 +159,7 @@ def test_sync_upload_incremental_indexing_generation_filter_and_assets(
     assert kb_resp.status_code == 201
     kb_id = kb_resp.json()["id"]
 
-    # 1. Upload Document A
+    # 1. 上传文档 A
     resp_a = client.post(
         f"/api/knowledge-bases/{kb_id}/sources/upload",
         files={"file": ("doc_a.txt", "文档A独特关键词 AlphaContent".encode(), "text/plain")},
@@ -174,7 +174,7 @@ def test_sync_upload_incremental_indexing_generation_filter_and_assets(
     assert len(embeddings.calls) == 1
     assert all("AlphaContent" in t for t in embeddings.calls[0])
 
-    # Verify stored asset is accessible with KB auth and path traversal is blocked
+    # 验证已存资产在知识库鉴权下可访问且阻止路径穿越
     asset_ok = client.get(
         f"/api/knowledge-bases/{kb_id}/assets/{body_a['id']}/0000_fig1.png",
         headers=headers,
@@ -186,14 +186,14 @@ def test_sync_upload_incremental_indexing_generation_filter_and_assets(
         f"/api/knowledge-bases/{kb_id}/assets/{body_a['id']}/raw.txt",
         headers=headers,
     )
-    assert asset_bad.status_code == 200  # inside source_dir
+    assert asset_bad.status_code == 200  # 位于 source_dir 内
     asset_traversal = client.get(
         f"/api/knowledge-bases/{kb_id}/assets/{body_a['id']}/..%5Csecret.txt",
         headers=headers,
     )
     assert asset_traversal.status_code in {400, 404}
 
-    # 2. Upload Document B -> MUST embed ONLY B's chunks, NEVER A!
+    # 2. 上传文档 B -> 必须只向量化 B 的切片，绝不重复向量化 A！
     resp_b = client.post(
         f"/api/knowledge-bases/{kb_id}/sources/upload",
         files={"file": ("doc_b.txt", "文档B独特关键词 BetaContent".encode(), "text/plain")},
@@ -205,7 +205,7 @@ def test_sync_upload_incremental_indexing_generation_filter_and_assets(
     assert all("BetaContent" in t for t in embeddings.calls[1])
     assert not any("AlphaContent" in t for t in embeddings.calls[1])
 
-    # 3. Search at active_generation == 1 MUST still enforce filters["generation"] == 1
+    # 3. 在 active_generation == 1 时检索仍必须强制携带 filters["generation"] == 1
     hits = search_knowledge_base(
         db_session,
         knowledge_base_id=kb_id,
@@ -244,7 +244,7 @@ def test_async_upload_queue_failure_and_worker_retry_flow(
         "/api/knowledge-bases", json={"name": "异步队列库"}, headers=headers
     ).json()["id"]
 
-    # Async upload stops at pending
+    # 异步上传后应停留在 pending 状态
     up = client.post(
         f"/api/knowledge-bases/{kb_id}/sources/upload?async_process=true",
         files={"file": ("notes.txt", "异步入库正文测试内容".encode(), "text/plain")},
@@ -255,7 +255,7 @@ def test_async_upload_queue_failure_and_worker_retry_flow(
     source_id = up.json()["id"]
     assert enqueued == [(kb_id, source_id)]
 
-    # Run Celery worker body using test DB session factory
+    # 使用测试数据库会话工厂直接执行 Celery Worker 主体逻辑
     engine = db_session.get_bind()
     TestSessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(kb_pipeline, "get_session_factory", lambda: TestSessionLocal)
@@ -267,7 +267,7 @@ def test_async_upload_queue_failure_and_worker_retry_flow(
     assert detail.json()["status"] == "ready"
     assert detail.json()["indexed_chunk_count"] >= 1
 
-    # Broker down during async upload -> failed_stage="queue" and 503
+    # 异步上传期间队列不可用 -> 记录 failed_stage="queue" 并返回 503
     def _broken_delay(*_args) -> None:
         raise ConnectionError("redis unreachable")
 
@@ -304,7 +304,7 @@ def test_indexing_failure_retry_skips_reparse_and_missing_raw_returns_422(
         "/api/knowledge-bases", json={"name": "重试恢复库"}, headers=headers
     ).json()["id"]
 
-    # Sync upload fails during indexing -> 502, DB records failed_stage="indexing"
+    # 同步上传在索引阶段失败 -> 返回 502，数据库记录 failed_stage="indexing"
     fail_up = client.post(
         f"/api/knowledge-bases/{kb_id}/sources/upload",
         files={"file": ("retry.txt", "向量阶段失败后的重试文本。".encode(), "text/plain")},
@@ -321,7 +321,7 @@ def test_indexing_failure_retry_skips_reparse_and_missing_raw_returns_422(
     assert sources[0]["failed_stage"] == "indexing"
     assert sources[0]["child_count"] >= 1
 
-    # Fix embeddings and verify retry resumes from chunked without re-parsing
+    # 修复 Embedding 后验证重试从 chunked 阶段续跑而不重复解析
     embeddings.fail = False
     reparse_called = False
 
@@ -341,7 +341,7 @@ def test_indexing_failure_retry_skips_reparse_and_missing_raw_returns_422(
     assert retry_ok.json()["indexed_chunk_count"] >= 1
     assert not reparse_called
 
-    # Simulate parsing failure with missing raw file -> retry returns 422
+    # 模拟原始文件缺失导致解析失败 -> 重试返回 422
     src_row = db_session.get(KnowledgeSource, src_id)
     assert src_row is not None
     src_row.status = "failed"
@@ -375,7 +375,7 @@ def test_celery_worker_distinguishes_unrecoverable_vs_recoverable_errors(
         artifact_path="kb:test/a",
         status="pending",
     )
-    # Create valid KB first so FK holds
+    # 先创建合法知识库以满足外键约束
     from backend.db.knowledge_models import KnowledgeBase
 
     kb = KnowledgeBase(name="Celery错误分类", created_by="u1")
@@ -385,7 +385,7 @@ def test_celery_worker_distinguishes_unrecoverable_vs_recoverable_errors(
     db_session.add(src)
     db_session.commit()
 
-    # 1. Missing raw file (unrecoverable FileNotFoundError) -> permanent failed, no retry
+    # 1. 原始文件缺失（不可恢复的 FileNotFoundError）-> 永久失败，不触发重试
     with pytest.raises(FileNotFoundError):
         kb_pipeline.process_kb_source_task(kb.id, src.id)
     db_session.expire_all()
@@ -394,7 +394,7 @@ def test_celery_worker_distinguishes_unrecoverable_vs_recoverable_errors(
     assert refreshed.status == "failed"
     assert refreshed.failed_stage == "parsing"
 
-    # 2. Recoverable RemoteParserError -> invokes self.retry
+    # 2. 可恢复的 RemoteParserError -> 调用 self.retry
     class _RetryCalled(RuntimeError):
         pass
 

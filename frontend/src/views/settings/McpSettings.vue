@@ -135,8 +135,8 @@ onMounted(() => void loadAll());
 }
 .token-reveal {
   padding: 12px 14px;
-  border-radius: var(--app-radius-md);
-  border: 1px solid var(--td-warning-color-3);
+  border: 1px solid var(--rh-orange);
+  border-left: 3px solid var(--rh-orange);
   background: var(--td-warning-color-1);
 }
 .reveal-label {
@@ -156,6 +156,7 @@ onMounted(() => void loadAll());
 }
 .create-row {
   display: flex;
+  align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -180,9 +181,15 @@ onMounted(() => void loadAll());
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
   padding: 10px 14px;
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-md);
+  border: 1px solid var(--rh-hairline-strong);
+  background: var(--td-bg-color-secondarycontainer);
+  > div {
+    min-width: 0;
+    flex: 1;
+  }
 }
 .token-sub {
   margin-top: 4px;

@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from backend.app.core.ports import GraphStore
-from backend.app.services.graph_rag.store import MySQLGraphStore
+from backend.app.services.graph_rag.factory import get_graph_store
 from backend.app.services.tokenizer_zh import tokenize_zh
 
 _IDENT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{1,64}")
@@ -30,17 +30,32 @@ def extract_query_entities(
     if invoke_fn is not None:
         try:
             prompt = (
-                "Extract key entity or technical concept names from this question as a JSON "
-                f"array of short strings. Question:\n{q}"
+                "Based on the user's question, extract key entity or technical concept names "
+                "prioritized by closeness to the core topic.\n"
+                'Output ONLY a JSON array of objects like [{"entity": "..."}] '
+                "or short strings.\n"
+                f"# Question\nQ: {q}\nA: "
             )
             raw = invoke_fn(prompt).strip()
+            raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
             if raw.startswith("```"):
                 lines = raw.splitlines()
                 if len(lines) >= 2 and lines[-1].strip() == "```":
                     raw = "\n".join(lines[1:-1]).strip()
             parsed = json.loads(raw)
             if isinstance(parsed, list):
-                terms.extend(str(item).strip() for item in parsed if str(item).strip())
+                for item in parsed:
+                    if isinstance(item, dict):
+                        val = str(
+                            item.get("entity")
+                            or item.get("name")
+                            or item.get("title")
+                            or ""
+                        ).strip()
+                        if val:
+                            terms.append(val)
+                    elif str(item).strip():
+                        terms.append(str(item).strip())
         except Exception:
             pass
     for ident in _IDENT_RE.findall(q):
@@ -77,7 +92,7 @@ def graph_search(
     graph_store: GraphStore | None = None,
 ) -> GraphSearchResult:
     """委托 GraphStore 执行受控 k-hop 子图查询与 ready 证据切片回捞。"""
-    store = graph_store or MySQLGraphStore(session)
+    store = graph_store or get_graph_store(session)
     data = store.search_subgraph(
         knowledge_base_id=knowledge_base_id,
         query_terms=query_terms,
@@ -101,15 +116,59 @@ def get_kb_graph_overview(
     *,
     knowledge_base_id: str,
     query: str | None = None,
-    limit: int = 80,
-    max_relations: int = 200,
+    limit: int = 120,
+    max_relations: int = 400,
+    include_isolated: bool = True,
+    sort_by: str = "degree",
+    source_id: str | None = None,
     graph_store: GraphStore | None = None,
 ) -> dict[str, Any]:
-    """返回统一对齐前端的图谱总览结构（entities / relations / stats）。"""
-    store = graph_store or MySQLGraphStore(session)
+    """返回统一对齐前端的图谱总览结构（entities / relations / stats / meta）。"""
+    store = graph_store or get_graph_store(session)
     return store.get_overview(
         knowledge_base_id=knowledge_base_id,
         query=query,
         limit=limit,
         max_relations=max_relations,
+        include_isolated=include_isolated,
+        sort_by=sort_by,
+        source_id=source_id,
+    )
+
+
+def get_kb_graph_ego(
+    session: Session,
+    *,
+    knowledge_base_id: str,
+    entity_id: str,
+    hops: int = 1,
+    max_nodes: int = 40,
+    max_relations: int = 120,
+    graph_store: Any = None,
+) -> dict[str, Any]:
+    """返回单个实体的 Ego 邻域子图（供双击聚焦与 Bloom 展开）。"""
+    store = graph_store or get_graph_store(session)
+    return store.get_ego_subgraph(
+        knowledge_base_id=knowledge_base_id,
+        entity_id=entity_id,
+        hops=hops,
+        max_nodes=max_nodes,
+        max_relations=max_relations,
+    )
+
+
+def get_kb_entity_detail(
+    session: Session,
+    *,
+    knowledge_base_id: str,
+    entity_id: str,
+    max_source_chunks: int = 12,
+    graph_store: Any = None,
+) -> dict[str, Any] | None:
+    """返回实体属性、入边/出边与已校验的原文证据切片。"""
+    store = graph_store or get_graph_store(session)
+    return store.get_entity_detail(
+        knowledge_base_id=knowledge_base_id,
+        entity_id=entity_id,
+        max_source_chunks=max_source_chunks,
     )

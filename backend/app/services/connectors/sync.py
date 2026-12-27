@@ -65,7 +65,7 @@ def connector_lock(session: Session, connector_id: str) -> Iterator[None]:
                     {"lock_key": lock_key},
                 )
             except Exception:
-                logger.warning("Failed releasing MySQL lock for connector=%s", connector_id)
+                logger.warning("释放连接器 MySQL 锁失败 connector=%s", connector_id)
         return
 
     with _CONNECTOR_LOCKS_GUARD:

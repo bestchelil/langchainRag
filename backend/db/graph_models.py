@@ -1,4 +1,4 @@
-"""GraphRAG ORM models: entities, relations, and indexed chunk-level evidence links."""
+"""GraphRAG ORM 模型：实体、关系及带索引的切片级证据关联。"""
 
 from sqlalchemy import JSON, Float, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -8,7 +8,7 @@ from backend.db.models import TimestampMixin, new_id
 
 
 class KgEntity(TimestampMixin, Base):
-    """Knowledge graph entity node scoped by knowledge_base_id."""
+    """按 knowledge_base_id 隔离的知识图谱实体节点。"""
 
     __tablename__ = "kg_entity"
     __table_args__ = (
@@ -22,12 +22,13 @@ class KgEntity(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(200), index=True)
     entity_type: Mapped[str] = mapped_column(String(64), default="concept")
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attributes: Mapped[list | None] = mapped_column(JSON, nullable=True, default=None)
     # 兼容过渡保留字段；Phase 4 起权威证据由 kg_entity_evidence 索引表维护。
     source_chunk_ids: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class KgRelation(TimestampMixin, Base):
-    """Directed relation edge between two KgEntity nodes within a knowledge base."""
+    """同一知识库内两个 KgEntity 节点之间的有向关系边。"""
 
     __tablename__ = "kg_relation"
 

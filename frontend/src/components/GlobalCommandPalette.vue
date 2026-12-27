@@ -132,37 +132,39 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 <template>
   <Teleport to="body">
-    <div v-if="paletteStore.open" class="cmdk-backdrop" @click.self="paletteStore.closePalette()">
-      <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="全局搜索">
-        <div class="cmdk-head">
-          <t-icon name="search" size="18px" class="cmdk-icon" />
-          <input
-            ref="inputRef"
-            v-model="query"
-            class="cmdk-input"
-            type="text"
-            placeholder="搜索知识库、历史对话或快捷操作…"
-          />
-          <kbd class="cmdk-kbd" @click="paletteStore.closePalette()">ESC</kbd>
-        </div>
-        <div class="cmdk-body">
-          <div v-if="items.length === 0" class="cmdk-empty">没有匹配的结果</div>
-          <button
-            v-for="(item, idx) in items"
-            :key="item.id"
-            type="button"
-            class="cmdk-row"
-            :class="{ 'is-active': idx === activeIdx }"
-            @mouseenter="activeIdx = idx"
-            @click="runEntry(item)"
-          >
-            <t-icon :name="item.icon" size="16px" />
-            <span class="cmdk-label">{{ item.label }}</span>
-            <span class="cmdk-group">{{ item.hint || item.group }}</span>
-          </button>
+    <Transition name="rh-cmdk">
+      <div v-if="paletteStore.open" class="cmdk-backdrop" @click.self="paletteStore.closePalette()">
+        <div class="cmdk-panel" role="dialog" aria-modal="true" aria-label="全局搜索">
+          <div class="cmdk-head">
+            <t-icon name="search" size="18px" class="cmdk-icon" />
+            <input
+              ref="inputRef"
+              v-model="query"
+              class="cmdk-input"
+              type="text"
+              placeholder="搜索知识库、历史对话或快捷操作…"
+            />
+            <kbd class="cmdk-kbd" @click="paletteStore.closePalette()">ESC</kbd>
+          </div>
+          <div class="cmdk-body">
+            <div v-if="items.length === 0" class="cmdk-empty">没有匹配的结果</div>
+            <button
+              v-for="(item, idx) in items"
+              :key="item.id"
+              type="button"
+              class="cmdk-row"
+              :class="{ 'is-active': idx === activeIdx }"
+              @mouseenter="activeIdx = idx"
+              @click="runEntry(item)"
+            >
+              <t-icon :name="item.icon" size="16px" />
+              <span class="cmdk-label">{{ item.label }}</span>
+              <span class="cmdk-group">{{ item.hint || item.group }}</span>
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Transition>
   </Teleport>
 </template>
 
@@ -171,18 +173,18 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(2px);
+  background: rgba(11, 11, 12, 0.62);
+  backdrop-filter: blur(5px);
   display: flex;
   justify-content: center;
   align-items: flex-start;
   padding-top: 13vh;
 }
 .cmdk-panel {
-  width: min(560px, calc(100vw - 32px));
+  width: min(580px, calc(100vw - 32px));
   background: var(--td-bg-color-container);
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-xl);
+  border: 1px solid var(--rh-ink);
+  border-top: 3px solid var(--rh-orange);
   box-shadow: var(--td-shadow-3);
   overflow: hidden;
 }
@@ -190,11 +192,11 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 16px;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--td-component-stroke);
 }
 .cmdk-icon {
-  color: var(--td-text-color-placeholder);
+  color: var(--rh-orange);
 }
 .cmdk-input {
   flex: 1;
@@ -203,11 +205,13 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   background: transparent;
   color: var(--td-text-color-primary);
   font-size: 14px;
+  font-weight: 500;
 }
 .cmdk-kbd {
   padding: 2px 6px;
-  font-size: 11px;
-  border-radius: 4px;
+  font-family: var(--app-font-family-mono);
+  font-size: 10.5px;
+  background: var(--td-bg-color-secondarycontainer);
   border: 1px solid var(--td-component-border);
   color: var(--td-text-color-secondary);
   cursor: pointer;
@@ -215,7 +219,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 .cmdk-body {
   max-height: 360px;
   overflow-y: auto;
-  padding: 8px;
+  padding: 6px;
 }
 .cmdk-empty {
   padding: 32px;
@@ -224,22 +228,33 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   font-size: 13px;
 }
 .cmdk-row {
+  position: relative;
   width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 9px 12px;
   border: 0;
-  border-radius: var(--app-radius-md);
   background: transparent;
   color: var(--td-text-color-primary);
   cursor: pointer;
   text-align: left;
-  font-size: 13px;
+  font-size: 13.5px;
+  transition: background-color 110ms ease, color 110ms ease;
 
   &.is-active {
-    background: var(--td-brand-color-light);
-    color: var(--td-brand-color);
+    background: var(--rh-ink);
+    color: var(--rh-ink-inverse);
+    .cmdk-group {
+      color: var(--rh-accent);
+    }
+  }
+}
+:root[theme-mode="dark"] .cmdk-row.is-active {
+  background: var(--rh-orange);
+  color: #111214;
+  .cmdk-group {
+    color: #111214;
   }
 }
 .cmdk-label {
@@ -247,10 +262,30 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 500;
+  font-weight: 600;
 }
 .cmdk-group {
-  font-size: 11.5px;
+  font-family: var(--app-font-family-mono);
+  font-size: 10.5px;
   color: var(--td-text-color-placeholder);
+}
+.rh-cmdk-enter-active {
+  transition: opacity 180ms var(--ease-settle);
+  .cmdk-panel {
+    transition: transform 200ms var(--ease-settle), opacity 180ms var(--ease-settle);
+  }
+}
+.rh-cmdk-leave-active {
+  transition: opacity 120ms ease;
+}
+.rh-cmdk-enter-from {
+  opacity: 0;
+  .cmdk-panel {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.99);
+  }
+}
+.rh-cmdk-leave-to {
+  opacity: 0;
 }
 </style>

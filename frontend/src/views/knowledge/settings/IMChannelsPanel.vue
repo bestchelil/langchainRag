@@ -180,10 +180,17 @@ onMounted(() => void loadChannels());
   border-radius: var(--app-radius-md);
   background: var(--td-bg-color-secondarycontainer);
   flex-wrap: wrap;
+  > div {
+    min-width: 0;
+    flex: 1;
+  }
 }
 .webhook-line {
   margin-top: 4px;
   font-size: 12px;
   color: var(--td-text-color-secondary);
+  code {
+    word-break: break-all;
+  }
 }
 </style>

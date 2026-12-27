@@ -27,7 +27,7 @@ applyTheme(savedTheme);
 async function bootstrap() {
   const app = createApp(App);
   app.config.errorHandler = (err, _instance, info) => {
-    console.error("[WeKnora] Unhandled Vue error:", err, info);
+    console.error("[WeKnora] 未捕获的 Vue 错误:", err, info);
   };
 
   app.use(TDesign);
@@ -39,7 +39,7 @@ async function bootstrap() {
     try {
       await authStore.refreshFromAuthMe();
     } catch {
-      /* best effort */
+      /* 尽力执行，失败可忽略 */
     }
   }
 

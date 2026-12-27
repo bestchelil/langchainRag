@@ -36,13 +36,50 @@ const THEME_MAP: Record<BadgeKind, "success" | "primary" | "danger" | "warning" 
   muted: "default",
 };
 
+const ACTIVE_STATUSES = new Set([
+  "pending",
+  "processing",
+  "parsing",
+  "indexing",
+  "building",
+  "deleting",
+]);
+
 const meta = computed(
   () => props.overrides[props.status] ?? DEFAULT_META[props.status] ?? { label: props.status, kind: "muted" },
 );
+const isActive = computed(() => ACTIVE_STATUSES.has(props.status));
 </script>
 
 <template>
-  <t-tag :theme="THEME_MAP[meta.kind]" variant="light" size="small" shape="round">
+  <t-tag :theme="THEME_MAP[meta.kind]" variant="light" size="small" class="wk-status-tag">
+    <span v-if="isActive" class="status-dot" aria-hidden="true" />
     {{ meta.label }}
   </t-tag>
 </template>
+
+<style scoped lang="less">
+.wk-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+}
+.status-dot {
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+  animation: rh-led-pulse 1.15s ease-in-out infinite;
+}
+@keyframes wk-status-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+</style>

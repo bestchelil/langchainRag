@@ -12,7 +12,9 @@ import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, TypeVar
+
+_T = TypeVar("_T")
 
 
 class Block(Protocol):
@@ -431,22 +433,22 @@ def chunk_blocks(
 
 
 # ---------------------------------------------------------------------------
-# Structure-protected span splitting (ported from WeKnora docreader/splitter)
+# 结构保护片段切分（移植自 WeKnora docreader/splitter）
 # ---------------------------------------------------------------------------
 
 _PROTECTED_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"```[^\n]*\n[\s\S]*?```"),  # fenced code block
-    re.compile(r"\$\$[\s\S]*?\$\$"),  # display math formula
-    re.compile(r"!\[[^\]]*\]\([^)]+\)"),  # markdown image
-    re.compile(r"\[[^\]]+\]\([^)]+\)"),  # markdown link
-    re.compile(r"(?:^[ \t]*\|[^\n]*\|[ \t]*(?:\r?\n|$)){2,}", re.MULTILINE),  # table block
+    re.compile(r"```[^\n]*\n[\s\S]*?```"),  # 围栏代码块
+    re.compile(r"\$\$[\s\S]*?\$\$"),  # 块级数学公式
+    re.compile(r"!\[[^\]]*\]\([^)]+\)"),  # Markdown 图片
+    re.compile(r"\[[^\]]+\]\([^)]+\)"),  # Markdown 链接
+    re.compile(r"(?:^[ \t]*\|[^\n]*\|[ \t]*(?:\r?\n|$)){2,}", re.MULTILINE),  # 表格块
 )
 _HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 
 
 @dataclass(frozen=True)
 class SpanChunk:
-    """Split segment retaining exact [start, end) offsets and heading context."""
+    """保留精确 [start, end) 偏移与标题上下文的切分片段。"""
 
     seq: int
     start: int
@@ -458,7 +460,7 @@ class SpanChunk:
 
 @dataclass(frozen=True)
 class ParentSpanChunk:
-    """Two-level parent span containing exact child spans."""
+    """包含精确子片段列表的两级父片段。"""
 
     seq: int
     start: int
@@ -470,7 +472,7 @@ class ParentSpanChunk:
 
 
 def format_context_header(filename: str, heading_path: str = "") -> str:
-    """Build WeKnora-style ContextHeader used for embedding/BM25 enrichment."""
+    """构建 WeKnora 风格的 ContextHeader，用于增强向量化与 BM25 文本。"""
     name = _path_name_only(filename)
     if heading_path:
         return f"[{name} | {heading_path}]"
@@ -482,7 +484,7 @@ def _path_name_only(filename: str) -> str:
 
 
 def _protected_ranges(text: str, max_len: int) -> list[tuple[int, int]]:
-    """Return sorted non-overlapping protected spans fitting within max_len."""
+    """返回按序排列、互不重叠且不超过 max_len 的受保护区间。"""
     raw: list[tuple[int, int]] = []
     for pat in _PROTECTED_PATTERNS:
         for m in pat.finditer(text):
@@ -501,7 +503,7 @@ def _protected_ranges(text: str, max_len: int) -> list[tuple[int, int]]:
 def _split_segment_with_offsets(
     text: str, base_offset: int, chunk_size: int
 ) -> list[tuple[int, int]]:
-    """Split a non-protected [base_offset, ...) string along natural boundaries."""
+    """沿自然边界切分非受保护的 [base_offset, ...) 字符串。"""
     if len(text) <= chunk_size:
         return [(base_offset, base_offset + len(text))]
 
@@ -528,7 +530,7 @@ def _split_segment_with_offsets(
 
 
 def _build_heading_index(text: str) -> list[tuple[int, str]]:
-    """Map character offsets to active Markdown heading breadcrumbs (H1 > H2 > H3)."""
+    """将字符偏移映射到当前生效的 Markdown 标题路径（H1 > H2 > H3）。"""
     stack: list[tuple[int, str]] = []
     index: list[tuple[int, str]] = []
     pos = 0
@@ -563,7 +565,7 @@ def split_protected_spans(
     base_offset: int = 0,
     heading_index: list[tuple[int, str]] | None = None,
 ) -> list[SpanChunk]:
-    """Split markdown while preserving protected elements and exact string offsets."""
+    """切分 Markdown，同时保持受保护元素完整及精确字符串偏移。"""
     if not text:
         return []
     if chunk_size <= 0:
@@ -606,7 +608,7 @@ def split_protected_spans(
         snippet = text[w_start:w_end]
         if not snippet.strip():
             continue
-        # Trim outer whitespace while keeping exact offset correspondence.
+        # 去除首尾空白，同时保持与原文的精确偏移对应关系。
         leading = len(snippet) - len(snippet.lstrip())
         trailing = len(snippet) - len(snippet.rstrip())
         adj_start = w_start + leading
@@ -636,7 +638,7 @@ def chunk_parent_child_spans(
     child_size: int = 250,
     child_overlap: int = 50,
 ) -> list[ParentSpanChunk]:
-    """Two-level structure-protected split preserving exact global character offsets."""
+    """保留精确全局字符偏移的两级结构保护切分。"""
     heading_index = _build_heading_index(text)
     parents = split_protected_spans(
         text, chunk_size=parent_size, overlap=parent_overlap, heading_index=heading_index
@@ -675,3 +677,93 @@ def chunk_parent_child_spans(
             )
         )
     return result
+
+
+# ---------------------------------------------------------------------------
+# 低信息分块过滤（供 Graph 抽取与 Auto-Wiki 选样前剔除目录 / 极短碎片 / 重复块）
+# ---------------------------------------------------------------------------
+
+_FILTER_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_FILTER_XML_IMAGE_RE = re.compile(r"<image[^>]*>.*?</image>", re.IGNORECASE | re.DOTALL)
+_FILTER_HAS_ALNUM_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+_FILTER_CODE_FENCE_RE = re.compile(r"```")
+_FILTER_GFM_TABLE_RE = re.compile(r"(?:^[ \t]*\|[^\n]*\|[ \t]*(?:\r?\n|$)){2,}", re.MULTILINE)
+_FILTER_TOC_DOTS_RE = re.compile(r"(?:\.{4,}|…{2,}|·{4,})")
+_FILTER_TOC_PAGE_NUM_RE = re.compile(r"^.+\s+\d{1,4}\s*$")
+_FILTER_CODE_LINE_HINT_RE = re.compile(
+    r"(?:=|;|[{}()\[\]]|//|/\*|\*/|^\s*#(?:define|include)\b|--)"
+)
+_FILTER_TOC_HEADER_RE = re.compile(
+    r"(?:目\s*录|table\s+of\s+contents|^\s*contents\s*$)", re.IGNORECASE
+)
+
+
+def strip_image_placeholders(text: str) -> str:
+    """移除 Markdown 图片引用与 XML 图片占位标签，返回纯文本内容。"""
+    return _FILTER_XML_IMAGE_RE.sub("", _FILTER_MD_IMAGE_RE.sub("", text or "")).strip()
+
+
+def is_toc_like_text(text: str) -> bool:
+    """启发式判断文本块是否为目录页（点线/省略号或非代码「标题 + 页码」高占比行）。"""
+    plain = strip_image_placeholders(text)
+    if _FILTER_CODE_FENCE_RE.search(plain):
+        return False
+    lines = [ln.strip() for ln in plain.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+
+    dot_lines = sum(1 for ln in lines if _FILTER_TOC_DOTS_RE.search(ln))
+    if dot_lines >= 2 and dot_lines / len(lines) >= 0.4:
+        return True
+
+    toc_lines = sum(
+        1
+        for ln in lines
+        if _FILTER_TOC_DOTS_RE.search(ln)
+        or (_FILTER_TOC_PAGE_NUM_RE.match(ln) and not _FILTER_CODE_LINE_HINT_RE.search(ln))
+    )
+    if toc_lines >= 3 and toc_lines / len(lines) >= 0.4:
+        return True
+    head = "\n".join(lines[:3])
+    return bool(_FILTER_TOC_HEADER_RE.search(head) and toc_lines >= 2)
+
+
+def is_low_info_chunk_text(text: str, *, min_chars: int = 30) -> bool:
+    """判断切片文本是否为低信息噪声（纯图占位 / 空文本 / 目录 / 极短非结构化碎片）。"""
+    plain = strip_image_placeholders(text)
+    if not plain or not _FILTER_HAS_ALNUM_RE.search(plain):
+        return True
+    if _FILTER_CODE_FENCE_RE.search(plain) or _FILTER_GFM_TABLE_RE.search(plain):
+        return False
+    if is_toc_like_text(plain):
+        return True
+    compact_len = len(re.sub(r"\s+", "", plain))
+    return compact_len < max(1, min_chars)
+
+
+def filter_informative_chunks(
+    chunks: Sequence[_T],
+    *,
+    get_text: Callable[[_T], str],
+    min_chars: int = 30,
+    dedupe: bool = True,
+) -> list[_T]:
+    """过滤低信息与重复文本块；若全部被过滤则保底回退原列表，避免整篇丢失。"""
+    items = list(chunks)
+    if not items:
+        return []
+
+    kept: list[_T] = []
+    seen: set[str] = set()
+    for item in items:
+        raw = get_text(item) or ""
+        if is_low_info_chunk_text(raw, min_chars=min_chars):
+            continue
+        if dedupe:
+            norm = re.sub(r"\s+", " ", strip_image_placeholders(raw)).strip().lower()
+            if norm in seen:
+                continue
+            seen.add(norm)
+        kept.append(item)
+
+    return kept if kept else items

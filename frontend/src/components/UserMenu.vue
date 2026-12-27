@@ -43,21 +43,21 @@ function handleLogout() {
       placement="top-left"
       overlayClassName="card-more-popup"
     >
-      <div
+      <button
+        type="button"
         class="wk-user-trigger"
         :class="{ 'is-collapsed': props.collapsed }"
-        role="button"
-        tabindex="0"
+        :aria-label="`账号菜单 ${authStore.username}`"
       >
-        <div class="wk-user-avatar">{{ initial }}</div>
+        <span class="wk-user-avatar" aria-hidden="true">{{ initial }}</span>
         <template v-if="!props.collapsed">
-          <div class="wk-user-info">
+          <span class="wk-user-info">
             <span class="wk-user-name">{{ authStore.username }}</span>
             <span class="wk-user-role">{{ authStore.roleLabel }}</span>
-          </div>
+          </span>
           <t-icon name="ellipsis" size="16px" class="wk-user-more" />
         </template>
-      </div>
+      </button>
 
       <template #content>
         <div class="popup-menu wk-user-popup">
@@ -69,7 +69,7 @@ function handleLogout() {
             <t-icon name="setting" size="16px" />
             <span>{{ t("menu.settings") }}</span>
           </button>
-          <button type="button" class="popup-menu-item" @click="openSettings('integrations')">
+          <button type="button" class="popup-menu-item" @click="openSettings('mcp')">
             <t-icon name="api" size="16px" />
             <span>{{ t("settings.integrations") }}</span>
           </button>
@@ -94,15 +94,19 @@ function handleLogout() {
 
 <style scoped lang="less">
 .wk-user-menu {
-  padding: 8px 6px 4px;
+  padding: 8px 4px 4px;
   border-top: 1px solid var(--td-component-stroke);
 }
 .wk-user-trigger {
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
-  border-radius: var(--app-radius-md);
+  padding: 7px 6px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
   cursor: pointer;
   transition: background-color var(--app-motion-fast) ease;
 
@@ -117,14 +121,18 @@ function handleLogout() {
 .wk-user-avatar {
   width: 30px;
   height: 30px;
-  border-radius: 50%;
-  background: var(--td-brand-color-light);
-  color: var(--td-brand-color);
-  font-size: 13px;
-  font-weight: 700;
+  background: var(--rh-ink);
+  color: var(--rh-lime);
+  font-family: var(--app-font-display);
+  font-size: 12.5px;
+  font-weight: 800;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+}
+:root[theme-mode="dark"] .wk-user-avatar {
+  background: var(--rh-orange);
+  color: #111214;
 }
 .wk-user-info {
   flex: 1;

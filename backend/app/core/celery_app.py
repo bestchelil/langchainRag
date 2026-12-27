@@ -31,6 +31,8 @@ def make_celery() -> Celery:
         task_acks_late=True,
         task_reject_on_worker_lost=True,
         worker_prefetch_multiplier=1,
+        # 长耗时全量图谱构建可能超过 1 小时，必须调高 Redis visibility_timeout 防止超时重投清库
+        broker_transport_options={"visibility_timeout": 28800},
         task_track_started=True,
         beat_schedule={
             "connector-scheduled-sync-dispatch": {

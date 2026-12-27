@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
-from backend.app.services.graph_rag import MySQLGraphStore
+from backend.app.services.graph_rag import get_graph_store
 from backend.app.services.kb_pipeline import (
     _vector_configured,
     build_kb_embeddings,
@@ -253,7 +253,7 @@ def handle_mcp_jsonrpc(
         if target_kb not in auth_kbs:
             raise McpAccessError("无权访问目标知识库")
         hops = max(1, min(3, int(args.get("hops") or 2)))
-        store = MySQLGraphStore(session)
+        store = get_graph_store(session, settings)
         sub = store.search_subgraph(
             knowledge_base_id=target_kb,
             query_terms=[query],

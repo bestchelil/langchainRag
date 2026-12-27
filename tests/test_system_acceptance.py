@@ -1,4 +1,4 @@
-"""System acceptance tests: RBAC matrix, large-doc budget, observability, and extension slots."""
+"""系统验收测试：RBAC 矩阵、大文档预算、可观测性与扩展位。"""
 
 from __future__ import annotations
 

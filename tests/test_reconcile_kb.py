@@ -1,4 +1,4 @@
-"""Tests for Phase 5 three-way consistency reconciliation (MySQL + Assets + Milvus)."""
+"""Phase 5 三方一致性对账（MySQL + 本地资产 + Milvus）测试。"""
 
 from __future__ import annotations
 

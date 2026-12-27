@@ -18,10 +18,10 @@ const emit = defineEmits<{
 }>();
 
 const askOverrides = {
-  generated: { label: "已生成 (generated)", kind: "success" as const },
-  retrieval_only: { label: "仅检索 (retrieval_only)", kind: "warning" as const },
-  clarification: { label: "需澄清 (clarification)", kind: "warning" as const },
-  failed: { label: "失败 (failed)", kind: "danger" as const },
+  generated: { label: "已生成", kind: "success" as const },
+  retrieval_only: { label: "仅检索结果", kind: "warning" as const },
+  clarification: { label: "需要澄清", kind: "warning" as const },
+  failed: { label: "生成失败", kind: "danger" as const },
 };
 
 const refCount = computed(() => {
@@ -46,7 +46,13 @@ async function copyText() {
 
 <template>
   <div class="bot-msg-row">
-    <div class="bot-avatar" aria-hidden="true">AI</div>
+    <div class="bot-avatar" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none">
+        <path d="M5 7.5L12 4l7 3.5-7 3.5L5 7.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+        <path d="M5 12l7 3.5 7-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M5 16.5L12 20l7-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
     <div class="bot-body">
       <!-- /api/ask 单轮检索问答状态与内容 -->
       <template v-if="message.askResult">
@@ -156,22 +162,23 @@ async function copyText() {
 .bot-avatar {
   width: 30px;
   height: 30px;
-  border-radius: 8px;
-  background: var(--td-brand-color);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 700;
+  background: var(--rh-ink);
+  color: var(--rh-lime);
   display: grid;
   place-items: center;
   flex-shrink: 0;
   margin-top: 2px;
+}
+:root[theme-mode="dark"] .bot-avatar {
+  background: var(--rh-orange);
+  color: #111214;
 }
 .bot-body {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .ask-status-bar {
   display: flex;
@@ -185,15 +192,14 @@ async function copyText() {
 }
 .clarify-box {
   padding: 12px;
-  border-radius: var(--app-radius-lg);
-  background: var(--td-bg-color-secondarycontainer);
-  border: 1px solid var(--td-component-stroke);
+  background: var(--rh-card);
+  border: 1px solid var(--rh-hairline-strong);
 }
 .clarify-title {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 700;
   margin-bottom: 8px;
-  color: var(--td-text-color-secondary);
+  color: var(--rh-ink);
 }
 .clarify-list {
   display: grid;
@@ -205,28 +211,38 @@ async function copyText() {
   gap: 10px;
   text-align: left;
   padding: 8px 12px;
-  border-radius: var(--app-radius-md);
-  border: 1px solid var(--td-component-stroke);
-  background: var(--td-bg-color-container);
-  color: var(--td-text-color-primary);
+  border: 1px solid var(--rh-hairline);
+  background: var(--rh-paper);
+  color: var(--rh-ink);
+  font-family: inherit;
   font-size: 13px;
   cursor: pointer;
+  transition: border-color 140ms var(--ease-settle), background-color 140ms var(--ease-settle);
   &:hover {
-    border-color: var(--td-brand-color);
-    background: var(--td-brand-color-light);
+    border-color: var(--rh-ink);
+    background: var(--rh-accent-soft);
+    .clarify-num {
+      background: var(--rh-orange);
+      color: #111214;
+    }
   }
 }
 .clarify-num {
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: var(--td-brand-color);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 600;
+  background: var(--rh-ink);
+  color: var(--rh-lime);
+  font-family: var(--app-font-family-mono);
+  font-size: 10px;
+  font-weight: 700;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  transition: background-color 140ms var(--ease-settle), color 140ms var(--ease-settle);
+}
+:root[theme-mode="dark"] .clarify-num {
+  background: var(--rh-orange);
+  color: #111214;
 }
 .citation-chips {
   display: flex;

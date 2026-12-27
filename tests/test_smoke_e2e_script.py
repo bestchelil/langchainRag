@@ -1,4 +1,4 @@
-"""Offline unit tests for backend/scripts/smoke_e2e.py."""
+"""backend/scripts/smoke_e2e.py 离线单元测试。"""
 
 from __future__ import annotations
 

@@ -440,8 +440,17 @@ onMounted(() => {
               <span v-if="item.connector_type === 'local_dir'">
                 目录：<code>{{ item.config.path }}</code>
               </span>
-              <span v-else>
+              <span v-else-if="item.connector_type === 'web_crawl'">
                 起始 URL：<code>{{ Array.isArray(item.config.urls) ? item.config.urls.join(", ") : "" }}</code>
+              </span>
+              <span v-else-if="item.connector_type === 's3'">
+                Bucket：<code>{{ item.config.bucket }}</code><template v-if="item.config.prefix"> / <code>{{ item.config.prefix }}</code></template> ({{ item.config.region || "us-east-1" }})
+              </span>
+              <span v-else>
+                Database / Page IDs：<code>{{ [
+                  ...(Array.isArray(item.config.database_ids) ? item.config.database_ids : []),
+                  ...(Array.isArray(item.config.page_ids) ? item.config.page_ids : []),
+                ].join(", ") || "全部可见页面" }}</code>
               </span>
               <span>最近同步：{{ formatTime(item.last_sync_at) }}</span>
             </div>
@@ -498,7 +507,7 @@ onMounted(() => {
             <t-input v-model="formState.local_extensions" />
           </t-form-item>
           <t-form-item label="同步选项">
-            <t-space align="center">
+            <t-space align="center" break-line>
               <t-checkbox v-model="formState.local_recursive">递归扫描子目录</t-checkbox>
               <span>单次上限</span>
               <t-input-number v-model="formState.local_max_files" :min="1" :max="2000" />
@@ -517,23 +526,34 @@ onMounted(() => {
           <t-form-item label="允许域名白名单（逗号分隔，留空默认限定起始域名）">
             <t-input v-model="formState.web_allowed_domains" placeholder="docs.example.com" />
           </t-form-item>
-          <t-form-item label="抓取限制（最大页数 / 深度 / 超时秒）">
-            <t-space>
-              <t-input-number v-model="formState.web_max_pages" :min="1" :max="500" />
-              <t-input-number v-model="formState.web_max_depth" :min="0" :max="3" />
-              <t-input-number v-model="formState.web_timeout_sec" :min="1" :max="60" />
-            </t-space>
+          <t-form-item label="抓取限制">
+            <div class="form-grid-3">
+              <label class="mini-field">
+                <span>最大页数 (1–500)</span>
+                <t-input-number v-model="formState.web_max_pages" :min="1" :max="500" style="width: 100%" />
+              </label>
+              <label class="mini-field">
+                <span>抓取深度 (0–3)</span>
+                <t-input-number v-model="formState.web_max_depth" :min="0" :max="3" style="width: 100%" />
+              </label>
+              <label class="mini-field">
+                <span>超时秒数 (1–60)</span>
+                <t-input-number v-model="formState.web_timeout_sec" :min="1" :max="60" style="width: 100%" />
+              </label>
+            </div>
           </t-form-item>
           <t-form-item label="Bearer Token（可选，加密存储；留空或保持掩码则不修改）">
-            <t-input
-              v-model="formState.web_bearer_token"
-              type="password"
-              :disabled="formState.clear_bearer_token"
-              placeholder="输入新 Token 或保留掩码"
-            />
-            <t-checkbox v-if="isEditing && formState.existing_masked_token" v-model="formState.clear_bearer_token">
-              清除已保存的 Token
-            </t-checkbox>
+            <t-space direction="vertical" size="small" style="width: 100%">
+              <t-input
+                v-model="formState.web_bearer_token"
+                type="password"
+                :disabled="formState.clear_bearer_token"
+                placeholder="输入新 Token 或保留掩码"
+              />
+              <t-checkbox v-if="isEditing && formState.existing_masked_token" v-model="formState.clear_bearer_token">
+                清除已保存的 Token
+              </t-checkbox>
+            </t-space>
           </t-form-item>
         </template>
 
@@ -542,10 +562,10 @@ onMounted(() => {
             <t-input v-model="formState.s3_bucket" placeholder="例如：company-kb-docs" />
           </t-form-item>
           <t-form-item label="对象前缀与 Region">
-            <t-space>
+            <div class="form-grid-2">
               <t-input v-model="formState.s3_prefix" placeholder="prefix（可选，如 manuals/）" />
               <t-input v-model="formState.s3_region" placeholder="us-east-1" />
-            </t-space>
+            </div>
           </t-form-item>
           <t-form-item label="自定义 Endpoint URL（兼容 MinIO/OSS，可选）">
             <t-input v-model="formState.s3_endpoint_url" placeholder="https://s3.example.com" />
@@ -569,10 +589,12 @@ onMounted(() => {
             <t-input v-model="formState.notion_page_ids" placeholder="page_id_1, page_id_2" />
           </t-form-item>
           <t-form-item label="Integration Token（加密存储）">
-            <t-input v-model="formState.notion_token" type="password" placeholder="secret_xxx" />
-            <t-checkbox v-if="isEditing && formState.notion_masked_token" v-model="formState.notion_clear_token">
-              清除已保存的 Integration Token
-            </t-checkbox>
+            <t-space direction="vertical" size="small" style="width: 100%">
+              <t-input v-model="formState.notion_token" type="password" placeholder="secret_xxx" />
+              <t-checkbox v-if="isEditing && formState.notion_masked_token" v-model="formState.notion_clear_token">
+                清除已保存的 Integration Token
+              </t-checkbox>
+            </t-space>
           </t-form-item>
         </template>
 
@@ -679,14 +701,43 @@ onMounted(() => {
 }
 .card-meta {
   display: flex;
-  gap: 16px;
+  gap: 8px 16px;
   flex-wrap: wrap;
   font-size: 12px;
   color: var(--td-text-color-secondary);
+  code {
+    word-break: break-all;
+  }
 }
 .card-error {
   font-size: 12px;
   color: var(--td-error-color);
+  overflow-wrap: anywhere;
+}
+.form-grid-2 {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.form-grid-3 {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--td-text-color-secondary);
+}
+@media (max-width: 560px) {
+  .form-grid-2,
+  .form-grid-3 {
+    grid-template-columns: 1fr;
+  }
 }
 .card-actions {
   display: flex;

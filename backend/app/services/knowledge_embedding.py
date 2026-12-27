@@ -1,31 +1,50 @@
-"""Small OpenAI-compatible embedding client for the isolated knowledge path."""
+"""用于隔离知识库路径的轻量 OpenAI 兼容 Embedding 客户端。"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_EMBEDDING_BATCH_SIZE = 10
 
 
 class KnowledgeEmbeddingError(RuntimeError):
-    """The configured embedding service returned an unusable response."""
+    """已配置的 Embedding 服务返回了不可用响应。"""
 
 
 class OpenAICompatibleEmbeddings:
-    def __init__(self, *, base_url: str, api_key: str, model: str, timeout: float = 60):
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str,
+        model: str,
+        timeout: float = 60,
+        batch_size: int = DEFAULT_EMBEDDING_BATCH_SIZE,
+    ):
         if not all(
             isinstance(value, str) and value.strip() for value in (base_url, api_key, model)
         ):
             raise ValueError("embedding service is not configured")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError("embedding batch_size must be a positive integer")
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.batch_size = batch_size
 
     def _embed(self, inputs: Sequence[str]) -> list[list[float]]:
+        if not inputs:
+            return []
         request = Request(
             self.base_url + "/embeddings",
-            data=json.dumps({"model": self.model, "input": list(inputs)}).encode(),
+            data=json.dumps({"model": self.model, "input": list(inputs)}).encode("utf-8"),
             headers={
                 "Authorization": "Bearer " + self.api_key,
                 "Content-Type": "application/json",
@@ -58,11 +77,53 @@ class OpenAICompatibleEmbeddings:
             if sorted(indexes) != expected_indexes:
                 raise ValueError("embedding indexes must be unique and cover all inputs")
             return [embedding for _, embedding in sorted(indexed_rows)]
+        except HTTPError as exc:
+            detail = ""
+            try:
+                raw_body = exc.read()
+                if raw_body:
+                    detail = raw_body.decode("utf-8", errors="replace").strip()[:300]
+            except Exception:
+                detail = ""
+            logger.warning(
+                "Embedding HTTP 错误 status=%s batch_len=%d model=%s detail=%s",
+                exc.code,
+                len(inputs),
+                self.model,
+                detail or exc.reason,
+            )
+            msg = f"embedding service returned HTTP {exc.code}"
+            if detail:
+                msg = f"{msg}: {detail}"
+            raise KnowledgeEmbeddingError(msg) from exc
         except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise KnowledgeEmbeddingError("embedding service returned invalid data") from exc
+            logger.warning(
+                "Embedding 请求或响应异常 batch_len=%d model=%s err=%s",
+                len(inputs),
+                self.model,
+                exc,
+            )
+            raise KnowledgeEmbeddingError(
+                f"embedding service returned invalid data: {exc}"
+            ) from exc
 
-    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return self._embed(texts)
+    def embed_documents(
+        self,
+        texts: Sequence[str],
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[list[float]]:
+        items = list(texts)
+        if not items:
+            return []
+        total = len(items)
+        vectors: list[list[float]] = []
+        for start in range(0, total, self.batch_size):
+            batch = items[start : start + self.batch_size]
+            vectors.extend(self._embed(batch))
+            if on_progress is not None:
+                on_progress(len(vectors), total)
+        return vectors
 
     def embed_query(self, text: str) -> list[float]:
         return self._embed([text])[0]

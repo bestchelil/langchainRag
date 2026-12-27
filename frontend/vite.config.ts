@@ -95,6 +95,7 @@ import { Checkbox, CheckboxGroup } from "${esRoot}/checkbox/index.mjs";
 import ConfigProvider from "${esRoot}/config-provider/index.mjs";
 import Dialog from "${esRoot}/dialog/index.mjs";
 import { DialogPlugin } from "${esRoot}/dialog/plugin.mjs";
+import Drawer from "${esRoot}/drawer/index.mjs";
 import { Form, FormItem } from "${esRoot}/form/index.mjs";
 import Icon from "${esRoot}/icon/index.mjs";
 import Input from "${esRoot}/input/index.mjs";
@@ -102,9 +103,11 @@ import InputNumber from "${esRoot}/input-number/index.mjs";
 import Loading from "${esRoot}/loading/index.mjs";
 import { MessagePlugin } from "${esRoot}/message/plugin.mjs";
 import Popup from "${esRoot}/popup/index.mjs";
+import Progress from "${esRoot}/progress/index.mjs";
 import { Radio, RadioButton, RadioGroup } from "${esRoot}/radio/index.mjs";
 import { Option, Select } from "${esRoot}/select/index.mjs";
 import Skeleton from "${esRoot}/skeleton/index.mjs";
+import Slider from "${esRoot}/slider/index.mjs";
 import Space from "${esRoot}/space/index.mjs";
 import Switch from "${esRoot}/switch/index.mjs";
 import { TabPanel, Tabs } from "${esRoot}/tabs/index.mjs";
@@ -120,6 +123,7 @@ const plugins = [
   ConfigProvider,
   Dialog,
   DialogPlugin,
+  Drawer,
   Form,
   FormItem,
   Icon,
@@ -129,11 +133,13 @@ const plugins = [
   MessagePlugin,
   Option,
   Popup,
+  Progress,
   Radio,
   RadioButton,
   RadioGroup,
   Select,
   Skeleton,
+  Slider,
   Space,
   Switch,
   TabPanel,
@@ -151,6 +157,7 @@ export {
   ConfigProvider,
   Dialog,
   DialogPlugin,
+  Drawer,
   Form,
   FormItem,
   Icon,
@@ -160,11 +167,13 @@ export {
   MessagePlugin,
   Option,
   Popup,
+  Progress,
   Radio,
   RadioButton,
   RadioGroup,
   Select,
   Skeleton,
+  Slider,
   Space,
   Switch,
   TabPanel,

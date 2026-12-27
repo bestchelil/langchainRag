@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import delete, func, inspect, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.db.graph_models import (
@@ -34,13 +35,33 @@ class MySQLGraphStore:
 
     def __init__(self, session: Session) -> None:
         self.session = session
+        self._table_set_cache: set[str] | None = None
 
     def _has_tables(self, *table_names: str) -> bool:
         if self.session.get_bind() is None:
             return False
-        # 查询当前数据库中已存在的表名，判断所需表是否都存在
-        existing = set(inspect(self.session.connection()).get_table_names())
-        return all(name in existing for name in table_names)
+        if self._table_set_cache is None:
+            # 实例级缓存表清单，避免每条实体/关系 upsert 重复执行 SHOW TABLES
+            self._table_set_cache = set(inspect(self.session.connection()).get_table_names())
+        return all(name in self._table_set_cache for name in table_names)
+
+    @staticmethod
+    def _merge_attributes(
+        existing: list[Any] | None,
+        incoming: Sequence[str] | None,
+    ) -> list[str]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        for src in (existing or [], incoming or []):
+            for item in src:
+                txt = str(item or "").strip()
+                if not txt:
+                    continue
+                key = txt.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(txt[:500])
+        return merged
 
     def _upsert_entity(
         self,
@@ -51,6 +72,7 @@ class MySQLGraphStore:
         name: str,
         entity_type: str,
         description: str | None = None,
+        attributes: Sequence[str] | None = None,
     ) -> KgEntity:
         """:param
         knowledge_base_id: 知识库 ID
@@ -59,32 +81,55 @@ class MySQLGraphStore:
         name: 实体名称（唯一约束）
         entity_type: 实体类型（可选，默认为 Concept）
         description: 实体描述（可选）
+        attributes: WeKnora 实体属性列表（可选，增量合并去重）
         """
-        # 获取已存在实体，若不存在则创建新实体并写入 source_chunk_ids
+        cleaned_attrs = self._merge_attributes(None, attributes)
+        if not cleaned_attrs and description:
+            cleaned_attrs = self._merge_attributes(None, [description])
+        # 按大小写不敏感匹配已有实体（兼容 MySQL utf8mb4_0900_ai_ci 唯一约束）
         entity = self.session.scalar(
             select(KgEntity).where(
                 KgEntity.knowledge_base_id == knowledge_base_id,
-                KgEntity.name == name,
+                func.lower(KgEntity.name) == name.casefold(),
             )
         )
         if entity is None:
-            entity = KgEntity(
-                knowledge_base_id=knowledge_base_id,
-                name=name,
-                entity_type=entity_type,
-                description=description or None,
-                source_chunk_ids=[chunk_id],
-            )
-            self.session.add(entity)
-            self.session.flush()
-        else:
-            # 去重追加 chunk_id 后，仅在确有新增时才写回 entity.source_chunk_ids
+            try:
+                with self.session.begin_nested():
+                    candidate = KgEntity(
+                        knowledge_base_id=knowledge_base_id,
+                        name=name,
+                        entity_type=entity_type,
+                        description=description
+                        or ("; ".join(cleaned_attrs)[:1000] if cleaned_attrs else None),
+                        attributes=cleaned_attrs or None,
+                        source_chunk_ids=[chunk_id],
+                    )
+                    self.session.add(candidate)
+                    self.session.flush()
+                    entity = candidate
+            except IntegrityError:
+                entity = self.session.scalar(
+                    select(KgEntity).where(
+                        KgEntity.knowledge_base_id == knowledge_base_id,
+                        func.lower(KgEntity.name) == name.casefold(),
+                    )
+                )
+                if entity is None:
+                    raise
+        if entity.source_chunk_ids is None or chunk_id not in entity.source_chunk_ids:
             chunks = list(entity.source_chunk_ids or [])
             if chunk_id not in chunks:
                 chunks.append(chunk_id)
                 entity.source_chunk_ids = chunks
-            if description and not entity.description:
-                entity.description = description
+        if cleaned_attrs:
+            entity.attributes = self._merge_attributes(
+                getattr(entity, "attributes", None), cleaned_attrs
+            )
+        if description and not entity.description:
+            entity.description = description
+        elif not entity.description and getattr(entity, "attributes", None):
+            entity.description = "; ".join(str(a) for a in (entity.attributes or []))[:1000]
 
         # 幂等写入实体-切片索引证据，避免同切片重复抽取触发唯一约束冲突
         if self._has_tables("kg_entity_evidence"):
@@ -95,15 +140,19 @@ class MySQLGraphStore:
                 )
             )
             if exists_ev is None:
-                self.session.add(
-                    KgEntityEvidence(
-                        knowledge_base_id=knowledge_base_id,
-                        entity_id=entity.id,
-                        source_id=source_id,
-                        chunk_id=chunk_id,
-                    )
-                )
-                self.session.flush()
+                try:
+                    with self.session.begin_nested():
+                        self.session.add(
+                            KgEntityEvidence(
+                                knowledge_base_id=knowledge_base_id,
+                                entity_id=entity.id,
+                                source_id=source_id,
+                                chunk_id=chunk_id,
+                            )
+                        )
+                        self.session.flush()
+                except IntegrityError:
+                    pass
         return entity
 
     def _upsert_relation(
@@ -151,15 +200,19 @@ class MySQLGraphStore:
                 )
             )
             if exists_ev is None:
-                self.session.add(
-                    KgRelationEvidence(
-                        knowledge_base_id=knowledge_base_id,
-                        relation_id=rel_row.id,
-                        source_id=source_id,
-                        chunk_id=chunk_id,
-                    )
-                )
-                self.session.flush()
+                try:
+                    with self.session.begin_nested():
+                        self.session.add(
+                            KgRelationEvidence(
+                                knowledge_base_id=knowledge_base_id,
+                                relation_id=rel_row.id,
+                                source_id=source_id,
+                                chunk_id=chunk_id,
+                            )
+                        )
+                        self.session.flush()
+                except IntegrityError:
+                    pass
         return rel_row
 
     def save_chunk_graph(
@@ -188,14 +241,23 @@ class MySQLGraphStore:
             if not name:
                 continue
             etype = str(item.get("entity_type") or item.get("type") or "Concept").strip()[:64]
-            desc = str(item.get("description") or "").strip() or None
-            stored_by_name[name] = self._upsert_entity(
+            raw_attrs = item.get("attributes")
+            attrs = (
+                [str(a).strip() for a in raw_attrs if str(a).strip()]
+                if isinstance(raw_attrs, (list, tuple))
+                else []
+            )
+            desc = str(item.get("description") or "").strip() or (
+                "; ".join(attrs)[:1000] if attrs else None
+            )
+            stored_by_name[name.casefold()] = self._upsert_entity(
                 knowledge_base_id=knowledge_base_id,
                 source_id=source_id,
                 chunk_id=chunk_id,
                 name=name,
                 entity_type=etype or "Concept",
                 description=desc,
+                attributes=attrs,
             )
 
         if not stored_by_name:
@@ -218,14 +280,22 @@ class MySQLGraphStore:
 
         rel_saved = 0  # 记录成功落库的关系数量
         for rel in relations:
-            src_name = str(rel.get("source") or "").strip()
-            dst_name = str(rel.get("target") or "").strip()
-            rel_type = str(rel.get("relation_type") or rel.get("description") or "").strip()[:120]
-            if not src_name or not dst_name or src_name == dst_name or not rel_type:
+            src_name = str(rel.get("source") or rel.get("node1") or "").strip()
+            dst_name = str(rel.get("target") or rel.get("node2") or "").strip()
+            rel_type = (
+                str(rel.get("relation_type") or rel.get("relation") or rel.get("description") or "")
+                .strip()[:120]
+            )
+            if (
+                not src_name
+                or not dst_name
+                or src_name.casefold() == dst_name.casefold()
+                or not rel_type
+            ):
                 continue
-            src_ent = stored_by_name.get(src_name)
-            dst_ent = stored_by_name.get(dst_name)
-            if src_ent is None or dst_ent is None:
+            src_ent = stored_by_name.get(src_name.casefold())
+            dst_ent = stored_by_name.get(dst_name.casefold())
+            if src_ent is None or dst_ent is None or src_ent.id == dst_ent.id:
                 continue
 
             raw_weight = rel.get("weight")
@@ -508,14 +578,50 @@ class MySQLGraphStore:
             }
 
         filters = [KgEntity.name.contains(term, autoescape=True) for term in cleaned]
+        lowered_terms = {term.casefold() for term in cleaned}
         reasons: list[str] = []
-        seeds = list(
+        # 对齐 WeKnora graphSearchCypher 种子排序：优先有关系节点，精确匹配优先 → 名称更短 → 字母序
+        max_seed_candidates = min(200, max(limit * 4, limit))
+        raw_seeds = list(
             self.session.scalars(
                 select(KgEntity)
                 .where(KgEntity.knowledge_base_id == knowledge_base_id, or_(*filters))
-                .limit(limit + 1)
+                .limit(max_seed_candidates)
             ).all()
         )
+        connected_ids: set[str] = set()
+        if raw_seeds:
+            seed_ids = [s.id for s in raw_seeds]
+            connected_ids = set(
+                self.session.scalars(
+                    select(KgRelation.source_entity_id).where(
+                        KgRelation.knowledge_base_id == knowledge_base_id,
+                        KgRelation.source_entity_id.in_(seed_ids),
+                    )
+                ).all()
+            ) | set(
+                self.session.scalars(
+                    select(KgRelation.target_entity_id).where(
+                        KgRelation.knowledge_base_id == knowledge_base_id,
+                        KgRelation.target_entity_id.in_(seed_ids),
+                    )
+                ).all()
+            )
+        def _seed_sort_key(ent: KgEntity) -> tuple[int, int, str]:
+            return (
+                0 if ent.name.casefold() in lowered_terms else 1,
+                len(ent.name),
+                ent.name.casefold(),
+            )
+
+        ranked_connected = sorted(
+            [s for s in raw_seeds if s.id in connected_ids],
+            key=_seed_sort_key,
+        )
+        if ranked_connected:
+            seeds = ranked_connected
+        else:
+            seeds = sorted(raw_seeds, key=_seed_sort_key)
         if len(seeds) > limit:
             seeds = seeds[:limit]
             reasons.append("max_nodes")
@@ -735,21 +841,56 @@ class MySQLGraphStore:
             "meta": meta,
         }
 
+    def _global_degrees(self, knowledge_base_id: str) -> dict[str, int]:
+        deg: dict[str, int] = {}
+        for eid, cnt in self.session.execute(
+            select(KgRelation.source_entity_id, func.count(KgRelation.id))
+            .where(KgRelation.knowledge_base_id == knowledge_base_id)
+            .group_by(KgRelation.source_entity_id)
+        ).all():
+            deg[eid] = deg.get(eid, 0) + int(cnt or 0)
+        for eid, cnt in self.session.execute(
+            select(KgRelation.target_entity_id, func.count(KgRelation.id))
+            .where(KgRelation.knowledge_base_id == knowledge_base_id)
+            .group_by(KgRelation.target_entity_id)
+        ).all():
+            deg[eid] = deg.get(eid, 0) + int(cnt or 0)
+        return deg
+
+    @staticmethod
+    def _entity_attrs(entity: KgEntity) -> list[str]:
+        raw = getattr(entity, "attributes", None)
+        if isinstance(raw, list) and raw:
+            return [str(x).strip() for x in raw if str(x).strip()]
+        if entity.description:
+            return [entity.description.strip()]
+        return []
+
     def get_overview(
         self,
         *,
         knowledge_base_id: str,
         query: str | None = None,
-        limit: int = 80,
-        max_relations: int = 200,
+        limit: int = 120,
+        max_relations: int = 400,
+        include_isolated: bool = True,
+        sort_by: str = "degree",
+        source_id: str | None = None,
     ) -> dict[str, Any]:
-        """返回与前端 GraphExplorerView 对齐的规范实体与关系总览图谱。"""
+        """返回与前端力导向图谱对齐的总览图谱（默认按全库度数降序返回核心枢纽与高权边）。"""
         if not self._has_tables("kg_entity", "kg_relation"):
             return {
                 "knowledge_base_id": knowledge_base_id,
                 "entities": [],
                 "relations": [],
-                "stats": {"total_entities": 0, "total_relations": 0},
+                "stats": {
+                    "total_entities": 0,
+                    "total_relations": 0,
+                    "visible_entities": 0,
+                    "visible_relations": 0,
+                    "isolated_count": 0,
+                },
+                "meta": {"backend": "mysql", "mode": "overview"},
             }
 
         total_entities = int(
@@ -773,14 +914,64 @@ class MySQLGraphStore:
                 "knowledge_base_id": knowledge_base_id,
                 "entities": [],
                 "relations": [],
-                "stats": {"total_entities": 0, "total_relations": 0},
+                "stats": {
+                    "total_entities": 0,
+                    "total_relations": 0,
+                    "visible_entities": 0,
+                    "visible_relations": 0,
+                    "isolated_count": 0,
+                },
+                "meta": {"backend": "mysql", "mode": "overview"},
             }
 
+        global_deg = self._global_degrees(knowledge_base_id)
         stmt = select(KgEntity).where(KgEntity.knowledge_base_id == knowledge_base_id)
         cleaned_q = (query or "").strip()
         if cleaned_q:
             stmt = stmt.where(KgEntity.name.contains(cleaned_q, autoescape=True))
-        entities = list(self.session.scalars(stmt.limit(max(1, min(limit, 200)))).all())
+        if source_id and self._has_tables("kg_entity_evidence"):
+            src_ent_ids = select(KgEntityEvidence.entity_id).where(
+                KgEntityEvidence.knowledge_base_id == knowledge_base_id,
+                KgEntityEvidence.source_id == source_id,
+            )
+            stmt = stmt.where(KgEntity.id.in_(src_ent_ids))
+        all_candidates = list(self.session.scalars(stmt).all())
+
+        chunk_counts: dict[str, int] = {}
+        if all_candidates and self._has_tables("kg_entity_evidence"):
+            rows = self.session.execute(
+                select(KgEntityEvidence.entity_id, func.count(KgEntityEvidence.id))
+                .where(KgEntityEvidence.knowledge_base_id == knowledge_base_id)
+                .group_by(KgEntityEvidence.entity_id)
+            ).all()
+            chunk_counts = {eid: int(cnt) for eid, cnt in rows}
+
+        if not include_isolated:
+            all_candidates = [e for e in all_candidates if global_deg.get(e.id, 0) > 0]
+
+        capped_limit = max(1, min(limit, 300))
+        if sort_by == "name":
+            ordered = sorted(all_candidates, key=lambda e: e.name.casefold())
+        elif sort_by == "chunks":
+            ordered = sorted(
+                all_candidates,
+                key=lambda e: (
+                    chunk_counts.get(e.id, len(e.source_chunk_ids or [])),
+                    global_deg.get(e.id, 0),
+                    e.name.casefold(),
+                ),
+                reverse=True,
+            )
+        else:
+            ordered = sorted(
+                all_candidates,
+                key=lambda e: (
+                    -global_deg.get(e.id, 0),
+                    -chunk_counts.get(e.id, len(e.source_chunk_ids or [])),
+                    e.name.casefold(),
+                ),
+            )
+        entities = ordered[:capped_limit]
         entity_ids = {e.id for e in entities}
         by_id = {e.id: e for e in entities}
 
@@ -795,26 +986,15 @@ class MySQLGraphStore:
                         KgRelation.target_entity_id.in_(entity_ids),
                     )
                     .order_by(KgRelation.weight.desc())
-                    .limit(max(1, min(max_relations, 500)))
+                    .limit(max(1, min(max_relations, 1000)))
                 ).all()
             )
 
-        degree: dict[str, int] = {eid: 0 for eid in entity_ids}
+        visible_degree: dict[str, int] = {eid: 0 for eid in entity_ids}
         for rel in edges:
-            degree[rel.source_entity_id] = degree.get(rel.source_entity_id, 0) + 1
-            degree[rel.target_entity_id] = degree.get(rel.target_entity_id, 0) + 1
-
-        chunk_counts: dict[str, int] = {}
-        if entity_ids and self._has_tables("kg_entity_evidence"):
-            rows = self.session.execute(
-                select(KgEntityEvidence.entity_id, func.count(KgEntityEvidence.id))
-                .where(
-                    KgEntityEvidence.knowledge_base_id == knowledge_base_id,
-                    KgEntityEvidence.entity_id.in_(entity_ids),
-                )
-                .group_by(KgEntityEvidence.entity_id)
-            ).all()
-            chunk_counts = {eid: int(cnt) for eid, cnt in rows}
+            visible_degree[rel.source_entity_id] = visible_degree.get(rel.source_entity_id, 0) + 1
+            visible_degree[rel.target_entity_id] = visible_degree.get(rel.target_entity_id, 0) + 1
+        isolated_count = sum(1 for e in entities if global_deg.get(e.id, 0) == 0)
 
         return {
             "knowledge_base_id": knowledge_base_id,
@@ -824,7 +1004,9 @@ class MySQLGraphStore:
                     "name": e.name,
                     "entity_type": e.entity_type,
                     "description": e.description or "",
-                    "degree": degree.get(e.id, 0),
+                    "attributes": self._entity_attrs(e),
+                    "degree": visible_degree.get(e.id, 0),
+                    "link_count": global_deg.get(e.id, 0),
                     "source_chunk_count": chunk_counts.get(e.id, len(e.source_chunk_ids or [])),
                 }
                 for e in entities
@@ -844,5 +1026,205 @@ class MySQLGraphStore:
             "stats": {
                 "total_entities": total_entities,
                 "total_relations": total_relations,
+                "visible_entities": len(entities),
+                "visible_relations": len(edges),
+                "isolated_count": isolated_count,
             },
+            "meta": {"backend": "mysql", "mode": "overview"},
+        }
+
+    def get_ego_subgraph(
+        self,
+        *,
+        knowledge_base_id: str,
+        entity_id: str,
+        hops: int = 1,
+        max_nodes: int = 40,
+        max_relations: int = 120,
+    ) -> dict[str, Any]:
+        """以单个实体为中心展开 k-hop Ego 子图（对齐 WeKnora 双击聚焦与 Bloom 展开）。"""
+        if not self._has_tables("kg_entity", "kg_relation"):
+            return {
+                "knowledge_base_id": knowledge_base_id,
+                "entities": [],
+                "relations": [],
+                "source_chunks": [],
+                "meta": {"mode": "ego", "center": entity_id, "backend": "mysql"},
+            }
+        center = self.session.scalar(
+            select(KgEntity).where(
+                KgEntity.knowledge_base_id == knowledge_base_id,
+                or_(KgEntity.id == entity_id, func.lower(KgEntity.name) == entity_id.casefold()),
+            )
+        )
+        if center is None:
+            return {
+                "knowledge_base_id": knowledge_base_id,
+                "entities": [],
+                "relations": [],
+                "source_chunks": [],
+                "meta": {"mode": "ego", "center": entity_id, "backend": "mysql"},
+            }
+        sub = self.search_subgraph(
+            knowledge_base_id=knowledge_base_id,
+            query_terms=[center.name],
+            hops=max(1, min(3, int(hops or 1))),
+            limit=max(1, min(200, int(max_nodes))),
+            max_relations=max(1, min(500, int(max_relations))),
+            max_source_chunks=20,
+        )
+        global_deg = self._global_degrees(knowledge_base_id)
+        ent_by_id = {e["id"]: e for e in sub["entities"]}
+        if center.id not in ent_by_id:
+            ent_by_id[center.id] = {
+                "id": center.id,
+                "name": center.name,
+                "entity_type": center.entity_type,
+                "description": center.description or "",
+                "attributes": self._entity_attrs(center),
+                "degree": 0,
+                "link_count": global_deg.get(center.id, 0),
+                "source_chunk_count": len(center.source_chunk_ids or []),
+            }
+        for eid, ent in ent_by_id.items():
+            ent["link_count"] = global_deg.get(eid, ent.get("degree", 0))
+            db_ent = self.session.get(KgEntity, eid)
+            if db_ent is not None:
+                ent["attributes"] = self._entity_attrs(db_ent)
+        meta = dict(sub.get("meta") or {})
+        meta.update({"mode": "ego", "center": center.id, "backend": "mysql"})
+        return {
+            "knowledge_base_id": knowledge_base_id,
+            "entities": list(ent_by_id.values()),
+            "relations": sub["relations"],
+            "source_chunks": sub["source_chunks"],
+            "meta": meta,
+        }
+
+    def get_entity_detail(
+        self,
+        *,
+        knowledge_base_id: str,
+        entity_id: str,
+        max_source_chunks: int = 12,
+    ) -> dict[str, Any] | None:
+        """返回单个实体的完整属性、入边/出边及已校验 ready 的原文证据切片（供右侧抽屉展示）。"""
+        if not self._has_tables("kg_entity", "kg_relation"):
+            return None
+        entity = self.session.scalar(
+            select(KgEntity).where(
+                KgEntity.knowledge_base_id == knowledge_base_id,
+                or_(KgEntity.id == entity_id, func.lower(KgEntity.name) == entity_id.casefold()),
+            )
+        )
+        if entity is None:
+            return None
+        out_rows = list(
+            self.session.execute(
+                select(KgRelation, KgEntity)
+                .join(KgEntity, KgRelation.target_entity_id == KgEntity.id)
+                .where(
+                    KgRelation.knowledge_base_id == knowledge_base_id,
+                    KgRelation.source_entity_id == entity.id,
+                )
+                .order_by(KgRelation.weight.desc())
+                .limit(50)
+            ).all()
+        )
+        in_rows = list(
+            self.session.execute(
+                select(KgRelation, KgEntity)
+                .join(KgEntity, KgRelation.source_entity_id == KgEntity.id)
+                .where(
+                    KgRelation.knowledge_base_id == knowledge_base_id,
+                    KgRelation.target_entity_id == entity.id,
+                )
+                .order_by(KgRelation.weight.desc())
+                .limit(50)
+            ).all()
+        )
+        chunk_ids: list[str] = []
+        if self._has_tables("kg_entity_evidence"):
+            chunk_ids = list(
+                self.session.scalars(
+                    select(KgEntityEvidence.chunk_id)
+                    .where(
+                        KgEntityEvidence.knowledge_base_id == knowledge_base_id,
+                        KgEntityEvidence.entity_id == entity.id,
+                    )
+                    .limit(max_source_chunks)
+                ).all()
+            )
+        if not chunk_ids:
+            chunk_ids = list(entity.source_chunk_ids or [])[:max_source_chunks]
+        source_chunks: list[dict[str, Any]] = []
+        if chunk_ids and self._has_tables("knowledge_chunk", "knowledge_source"):
+            rows = self.session.execute(
+                select(KnowledgeChunk, KnowledgeSource.filename)
+                .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id)
+                .where(
+                    KnowledgeSource.knowledge_base_id == knowledge_base_id,
+                    KnowledgeSource.status == "ready",
+                    KnowledgeChunk.id.in_(chunk_ids),
+                )
+            ).all()
+            by_cid = {c.id: (c, fn) for c, fn in rows}
+            for cid in chunk_ids:
+                if cid in by_cid:
+                    ch, fn = by_cid[cid]
+                    source_chunks.append(
+                        {
+                            "chunk_id": ch.id,
+                            "source_id": ch.source_id,
+                            "filename": fn,
+                            "page": ch.page,
+                            "sequence": ch.sequence,
+                            "content": ch.content,
+                        }
+                    )
+        total_deg = int(
+            self.session.scalar(
+                select(func.count(KgRelation.id)).where(
+                    KgRelation.knowledge_base_id == knowledge_base_id,
+                    or_(
+                        KgRelation.source_entity_id == entity.id,
+                        KgRelation.target_entity_id == entity.id,
+                    ),
+                )
+            )
+            or 0
+        )
+        return {
+            "entity": {
+                "id": entity.id,
+                "name": entity.name,
+                "entity_type": entity.entity_type,
+                "description": entity.description or "",
+                "attributes": self._entity_attrs(entity),
+                "degree": total_deg,
+                "link_count": total_deg,
+                "source_chunk_count": len(source_chunks) or len(entity.source_chunk_ids or []),
+            },
+            "out_relations": [
+                {
+                    "id": rel.id,
+                    "target_entity_id": target.id,
+                    "target_name": target.name,
+                    "relation_type": rel.relation_type,
+                    "weight": float(rel.weight or 0.0),
+                }
+                for rel, target in out_rows
+            ],
+            "in_relations": [
+                {
+                    "id": rel.id,
+                    "source_entity_id": source.id,
+                    "source_name": source.name,
+                    "relation_type": rel.relation_type,
+                    "weight": float(rel.weight or 0.0),
+                }
+                for rel, source in in_rows
+            ],
+            "source_chunks": source_chunks,
+            "meta": {"backend": "mysql"},
         }

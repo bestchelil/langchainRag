@@ -11,6 +11,7 @@ from backend.app.api import (
     chat,
     connectors,
     graph,
+    jobs,
     knowledge_bases,
     mcp_server,
     wiki,
@@ -35,6 +36,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    limiter.enabled = bool(getattr(settings, "rate_limit_enabled", False))
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[bad-argument-type]
 
@@ -46,10 +48,31 @@ def create_app() -> FastAPI:
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    # 这里添加的中间件  依次  AccessLogMiddleware（日志的记录文件） -> RequestIDMiddleware （请求ID的生成） -> MetricsMiddleware（指标监控）  # noqa: E501
+    """
+    中间件执行顺序：
+    1. 注册顺序：A → B → C
+    2. 请求阶段：C → B → A → app（先进内层）
+    3. 响应阶段：app → A → B → C（逐层返回）
 
+    执行结构类似栈（后进先出，LIFO）：
+
+    middleware_stack = [
+        C,
+        B,
+        A,
+        app
+    ]
+    说明：
+    - 最后注册的中间件最先处理请求。
+    - 最先注册的中间件最先处理响应。
+    - AccessLogMiddleware 包裹整个请求链路，可记录完整耗时及响应状态码。
+    """  # noqa: E501
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(MetricsMiddleware)
+
+    # 注册全局异常处理器  在FastAPI 应用初始化时调用
     register_exception_handlers(app)
 
     app.add_route("/metrics", metrics)
@@ -65,6 +88,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router, prefix=settings.api_prefix)
     app.include_router(knowledge_bases.router, prefix=settings.api_prefix)
+    app.include_router(jobs.router, prefix=settings.api_prefix)
     app.include_router(connectors.router, prefix=settings.api_prefix)
     app.include_router(graph.router, prefix=settings.api_prefix)
     app.include_router(wiki.router, prefix=settings.api_prefix)

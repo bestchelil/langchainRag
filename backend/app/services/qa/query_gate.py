@@ -34,7 +34,7 @@ _GATE_PROMPT_TEMPLATE = (
 )
 
 _CLARIFY_PROMPT_TEMPLATE = (
-    "你是技术文档检索助手。用户的问题在检索结果中存在歧义，需要向用户澄清其真实意图。\n"
+    "你是{assistant_role}。用户的问题在检索结果中存在歧义，需要向用户澄清其真实意图。\n"
     "基于下面的检索块，生成 2-4 个候选「意图方向/子问题」，每个方向必须 grounded 在检索块上"
     "（即检索块里确实存在对应内容），用中文短语表达，并尽量带上关键英文标识符或专有名词。\n"
     "直接输出一个 JSON 字符串数组，每个元素是一个候选方向（字符串）。"
@@ -50,10 +50,10 @@ _MAX_CONTEXT_CHARS = 2400
 class GateDecision:
     """一次澄清门控判断产物。"""
 
-    action: str  # "answer" | "clarify"
+    action: str  # 动作："answer"（直接回答）| "clarify"（追问澄清）
     confident: bool
     reason: str
-    source: str  # empty | dual_consensus | dispersion | llm | llm_fallback
+    source: str  # 判定来源：empty | dual_consensus | dispersion | llm | llm_fallback
     options: tuple[str, ...] = ()
 
 
@@ -229,8 +229,14 @@ def generate_clarifications(
     settings = settings or get_settings()
     try:
         llm = llm_provider or _build_clarify_llm(settings)
-        prompt = _CLARIFY_PROMPT_TEMPLATE.replace("{question}", query_text).replace(
-            "{blocks}", _blocks_context(sources)
+        assistant_role = (
+            str(getattr(settings, "qa_assistant_role", "知识库问答助手") or "").strip()
+            or "知识库问答助手"
+        )
+        prompt = (
+            _CLARIFY_PROMPT_TEMPLATE.replace("{assistant_role}", assistant_role)
+            .replace("{question}", query_text)
+            .replace("{blocks}", _blocks_context(sources))
         )
     except Exception:
         return []

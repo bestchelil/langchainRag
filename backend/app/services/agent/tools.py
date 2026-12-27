@@ -26,7 +26,7 @@ from backend.app.config import Settings
 from backend.app.core.ports import GraphStore, ToolDefinition
 from backend.app.services.agent.models import AgentToolResult
 from backend.app.services.agent.sandbox import run_python_sandbox
-from backend.app.services.graph_rag import MySQLGraphStore, extract_query_entities
+from backend.app.services.graph_rag import extract_query_entities, get_graph_store
 from backend.app.services.retrieval import (
     CitationItem,
     EvidenceBundle,
@@ -209,7 +209,7 @@ def build_agent_tools(
 ) -> list[AgentTool]:
     """构建严格绑定当前会话已鉴权 `authorized_kb_ids` 与 `session` 的工具列表。"""
     allowed_kbs = tuple(dict.fromkeys(kid for kid in authorized_kb_ids if kid and kid.strip()))
-    active_graph_store: GraphStore = graph_store or MySQLGraphStore(session)
+    active_graph_store: GraphStore = graph_store or get_graph_store(session, settings)
 
     # 1. kb_hybrid_search
     def _exec_kb_hybrid_search(raw_args: dict[str, Any]) -> AgentToolResult:
@@ -457,11 +457,41 @@ def build_agent_tools(
             for t in triples_out[:30]
         ]
 
+        # 对齐 WeKnora GraphQueryResults：输出图谱配置、实体、三元组与结构化证据卡片列表
+        kb_tags: list[str] = []
+        kb_entity_types: list[str] = []
+        for kb in graph_kbs:
+            rcfg = kb.retrieval_config or {}
+            if isinstance(rcfg.get("tags"), list):
+                kb_tags.extend(str(t) for t in rcfg["tags"] if str(t).strip())
+            if isinstance(rcfg.get("entity_types"), list):
+                kb_entity_types.extend(str(t) for t in rcfg["entity_types"] if str(t).strip())
+        formatted_results = [
+            {
+                "result_index": idx,
+                "chunk_id": cp["chunk_id"],
+                "source_id": cp["source_id"],
+                "knowledge_title": cp["filename"],
+                "page": cp["page"],
+                "score": 0.6,
+                "relevance_level": "Medium Relevance",
+                "content": cp["content"],
+            }
+            for idx, cp in enumerate(chunk_previews, start=1)
+        ]
+
         public_out: dict[str, Any] = {
             "entity_count": len(entities_out),
             "triple_count": len(triples_out),
             "evidence_chunk_count": len(citations),
+            "count": len(formatted_results),
+            "graph_config": {
+                "nodes": list(dict.fromkeys(kb_entity_types))[:12],
+                "relations": list(dict.fromkeys(kb_tags))[:12],
+            },
+            "entities": entities_out[:20],
             "triples": formatted_triples[:15],
+            "results": formatted_results,
         }
         if truncation_reasons:
             public_out["truncated"] = True

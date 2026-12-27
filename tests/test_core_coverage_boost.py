@@ -1,4 +1,4 @@
-"""Focused unit tests covering IsolatedMilvusBackend, chunker, retry, logging, and graph rebuild."""
+"""围绕 IsolatedMilvusBackend、切分器、重试、日志与图谱重建的聚焦单元测试。"""
 
 from __future__ import annotations
 
@@ -328,7 +328,12 @@ def test_graph_triples_compat_and_rebuild_kb_graph(db_session: Session) -> None:
             '[{"source": "FastAPI", "target": "Starlette", "description": "基于", "strength": 9}]'
         )
 
-    totals = rebuild_kb_graph(db_session, knowledge_base_id=kb.id, invoke_fn=_rebuild_invoke)
+    totals = rebuild_kb_graph(
+        db_session,
+        knowledge_base_id=kb.id,
+        invoke_fn=_rebuild_invoke,
+        extraction_mode="two_stage",
+    )
     assert totals["sources_processed"] == 1
     assert totals["entities"] == 2
     assert totals["relations"] == 1

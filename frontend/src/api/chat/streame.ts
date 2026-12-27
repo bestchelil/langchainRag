@@ -59,7 +59,7 @@ export async function streamChatMessage(
           if (typeof data?.message === "string") msg = data.message;
           else if (typeof data?.detail === "string") msg = data.detail;
         } catch {
-          /* ignore */
+          /* 忽略 */
         }
         throw new Error(msg);
       }

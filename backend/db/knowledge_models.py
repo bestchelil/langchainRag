@@ -1,4 +1,4 @@
-"""Isolated knowledge bases, membership, sources, and chunks."""
+"""隔离知识库、成员权限、来源文档与切片 ORM 模型。"""
 
 import enum
 
@@ -11,7 +11,7 @@ from backend.db.models import TimestampMixin, new_id
 
 
 class KbRole(enum.StrEnum):
-    """Knowledge base member role."""
+    """知识库成员角色。"""
 
     owner = "owner"
     editor = "editor"
@@ -35,7 +35,7 @@ class KnowledgeBase(TimestampMixin, Base):
 
 
 class KnowledgeBaseMember(TimestampMixin, Base):
-    """Per-KB membership and RBAC role."""
+    """知识库级成员关系与 RBAC 角色。"""
 
     __tablename__ = "knowledge_base_member"
     __table_args__ = (UniqueConstraint("knowledge_base_id", "user_id", name="uq_kb_member"),)
@@ -49,7 +49,7 @@ class KnowledgeBaseMember(TimestampMixin, Base):
 
 
 class KnowledgeSource(TimestampMixin, Base):
-    """Explicit membership; scoped source document within one knowledge base."""
+    """显式成员授权；隶属于单个知识库的来源文档。"""
 
     __tablename__ = "knowledge_source"
     __table_args__ = (
@@ -80,7 +80,7 @@ class KnowledgeSource(TimestampMixin, Base):
 
 
 class KnowledgeChunk(TimestampMixin, Base):
-    """Chunk scoped through its isolated source; never legacy Milvus."""
+    """通过隔离来源归属隔离的文档切片，绝不写入旧版 Milvus。"""
 
     __tablename__ = "knowledge_chunk"
     __table_args__ = (UniqueConstraint("source_id", "sequence", name="uq_kb_chunk_sequence"),)

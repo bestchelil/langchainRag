@@ -1,18 +1,37 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { DialogPlugin, MessagePlugin } from "tdesign-vue-next";
 
-import { deleteSource, listSources, retrySource, uploadUnifiedSource } from "@/api/knowledge-base";
+import {
+  deleteSource,
+  getUploadLimits,
+  listSources,
+  rebuildSourceGraph,
+  retrySource,
+  uploadUnifiedSource,
+} from "@/api/knowledge-base";
 import EmptyState from "@/components/EmptyState.vue";
 import StatusBadge from "@/components/StatusBadge.vue";
 import { useAuthStore } from "@/stores/auth";
-import type { KnowledgeSourceItem } from "@/types/api";
+import { JOB_STAGE_LABEL, useKbJobsStore } from "@/stores/kbJobs";
+import type { KbJobItem, KnowledgeSourceItem } from "@/types/api";
 import { ApiError } from "@/utils/request";
 
 const props = defineProps<{ kbId: string }>();
 const emit = defineEmits<{ inspectSource: [sourceId: string] }>();
 
 const authStore = useAuthStore();
+const kbJobsStore = useKbJobsStore();
+
+function activeJobFor(sourceId: string): KbJobItem | null {
+  return kbJobsStore.activeJobForSource(sourceId);
+}
+
+function sourceJobLabel(job: KbJobItem): string {
+  const stage = JOB_STAGE_LABEL[job.stage] || job.stage;
+  if (job.total > 0) return `${stage} ${job.current}/${job.total} (${job.percent}%)`;
+  return `${stage} (${job.percent}%)`;
+}
 const sources = ref<KnowledgeSourceItem[]>([]);
 const loading = ref(false);
 const errorText = ref("");
@@ -23,13 +42,19 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null;
 // 统一多格式上传对话框
 const uploadOpen = ref(false);
 const engine = ref<string>("");
-const asyncProcess = ref(false);
+// 大文档默认走 Celery 后台异步处理，避免同步上传阻塞请求且可实时轮询状态
+const asyncProcess = ref(true);
 const pickedFile = ref<File | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const uploading = ref(false);
 const retryingId = ref<string | null>(null);
+const rebuildingGraphId = ref<string | null>(null);
+const DEFAULT_MAX_UPLOAD_MB = 50;
+const maxUploadMb = ref(DEFAULT_MAX_UPLOAD_MB);
+const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_MB * 1024 * 1024);
 
-const IN_PROGRESS_STATUSES = new Set(["pending", "parsing", "chunked", "indexing", "processing"]);
+const IN_PROGRESS_STATUSES = new Set(["pending", "parsing", "indexing", "processing", "deleting"]);
+let pollInFlight = false;
 
 function clearPoll() {
   if (pollTimer !== null) {
@@ -53,7 +78,12 @@ function schedulePollIfNeeded() {
 }
 
 async function loadSources(nextOffset = 0, silent = false) {
-  if (!silent) loading.value = true;
+  if (silent && (loading.value || pollInFlight)) return;
+  if (silent) {
+    pollInFlight = true;
+  } else {
+    loading.value = true;
+  }
   errorText.value = "";
   try {
     sources.value = await listSources(props.kbId, nextOffset, pageSize, true);
@@ -64,12 +94,41 @@ async function loadSources(nextOffset = 0, silent = false) {
       errorText.value = err instanceof ApiError ? err.message : "加载来源列表失败";
     }
   } finally {
-    if (!silent) loading.value = false;
+    if (silent) {
+      pollInFlight = false;
+    } else {
+      loading.value = false;
+    }
   }
 }
 
+async function loadUploadLimits() {
+  try {
+    const limits = await getUploadLimits();
+    if (limits.max_upload_size_bytes > 0) {
+      maxUploadBytes.value = limits.max_upload_size_bytes;
+      maxUploadMb.value = limits.max_upload_size_mb;
+    }
+  } catch {
+    // 保持默认 50 MiB，最终仍以后端 413 校验为准
+  }
+}
+
+function validateFileSize(file: File): boolean {
+  if (file.size <= maxUploadBytes.value) return true;
+  MessagePlugin.error(`「${file.name}」大小不能超过 ${maxUploadMb.value} MiB`);
+  return false;
+}
+
 function onFileChange(e: Event) {
-  pickedFile.value = (e.target as HTMLInputElement).files?.[0] ?? null;
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0] ?? null;
+  if (file && !validateFileSize(file)) {
+    pickedFile.value = null;
+    input.value = "";
+    return;
+  }
+  pickedFile.value = file;
 }
 
 async function submitUpload() {
@@ -78,6 +137,7 @@ async function submitUpload() {
     MessagePlugin.warning("请先选择文件");
     return;
   }
+  if (!validateFileSize(file)) return;
   uploading.value = true;
   try {
     const res = await uploadUnifiedSource(props.kbId, file, {
@@ -85,7 +145,8 @@ async function submitUpload() {
       asyncProcess: asyncProcess.value,
     });
     if (asyncProcess.value && res.status !== "ready") {
-      MessagePlugin.info(`「${res.filename}」已进入后台队列 (${res.status})，将自动刷新进度`);
+      MessagePlugin.info(`「${res.filename}」已进入后台队列 (${res.status})，可在顶部进度条实时查看`);
+      void kbJobsStore.refresh(true);
     } else {
       MessagePlugin.success(
         `已上传「${res.filename}」(${res.parent_count} 父块 / ${res.child_count} 子块 / 索引 ${res.indexed_count})`,
@@ -105,13 +166,34 @@ async function submitUpload() {
 async function handleRetry(source: KnowledgeSourceItem) {
   retryingId.value = source.id;
   try {
-    const res = await retrySource(props.kbId, source.id, { asyncProcess: false });
-    MessagePlugin.success(`重试完成「${source.filename}」(${res.status})`);
+    const res = await retrySource(props.kbId, source.id, { asyncProcess: true });
+    const label = source.status === "chunked" ? "已提交继续向量化" : "已提交后台重试";
+    MessagePlugin.info(`${label}「${source.filename}」(${res.status})，可在顶部进度条实时查看`);
+    void kbJobsStore.refresh(true);
     await loadSources(offset.value);
   } catch (err) {
     MessagePlugin.error(err instanceof ApiError ? err.message : "重试失败");
   } finally {
     retryingId.value = null;
+  }
+}
+
+async function handleRebuildSourceGraph(source: KnowledgeSourceItem) {
+  rebuildingGraphId.value = source.id;
+  try {
+    const res = await rebuildSourceGraph(props.kbId, source.id);
+    if (res.job) kbJobsStore.trackJob(res.job);
+    else void kbJobsStore.refresh(true);
+    MessagePlugin.info(
+      res.already_running
+        ? `「${source.filename}」已在构建图谱，已接入实时进度`
+        : `已提交「${source.filename}」图谱后台重建，可在顶部查看实时进度`,
+    );
+    await loadSources(offset.value);
+  } catch (err) {
+    MessagePlugin.error(err instanceof ApiError ? err.message : "提交图谱重建失败");
+  } finally {
+    rebuildingGraphId.value = null;
   }
 }
 
@@ -134,7 +216,17 @@ function confirmDelete(source: KnowledgeSourceItem) {
   });
 }
 
-onMounted(() => void loadSources(0));
+watch(
+  () => [kbJobsStore.sourcesCompletedSeq, kbJobsStore.graphCompletedSeq],
+  () => {
+    void loadSources(offset.value, true);
+  },
+);
+
+onMounted(() => {
+  void loadSources(0);
+  void loadUploadLimits();
+});
 onBeforeUnmount(() => clearPoll());
 </script>
 
@@ -170,7 +262,7 @@ onBeforeUnmount(() => clearPoll());
         <thead>
           <tr>
             <th>文件名</th>
-            <th>来源类型</th>
+            <th>来源引擎</th>
             <th>分块 / 向量</th>
             <th>状态</th>
             <th>ID</th>
@@ -183,8 +275,8 @@ onBeforeUnmount(() => clearPoll());
             <td>
               <t-tag size="small" variant="outline">{{ src.parser_engine || src.source_type || "upload" }}</t-tag>
             </td>
-            <td class="mono">
-              {{ src.parent_count ?? 0 }}P / {{ src.child_count ?? 0 }}C · {{ src.indexed_chunk_count ?? 0 }}vec
+            <td class="mono tabular-nums">
+              {{ src.parent_count ?? 0 }}P / {{ src.child_count ?? 0 }}C · {{ src.indexed_chunk_count ?? 0 }} vec
             </td>
             <td>
               <div class="status-cell">
@@ -198,6 +290,15 @@ onBeforeUnmount(() => clearPoll());
                   }"
                 />
               </div>
+              <div v-if="activeJobFor(src.id)" class="inline-job-prog">
+                <div class="inline-job-text">{{ sourceJobLabel(activeJobFor(src.id)!) }}</div>
+                <t-progress
+                  :percentage="activeJobFor(src.id)!.percent"
+                  status="active"
+                  size="small"
+                  :label="false"
+                />
+              </div>
               <div v-if="src.error_message" class="err-msg">
                 <span v-if="src.failed_stage">[{{ src.failed_stage }}] </span>{{ src.error_message }}
               </div>
@@ -205,19 +306,29 @@ onBeforeUnmount(() => clearPoll());
                 [graph] {{ src.graph_error }}
               </div>
             </td>
-            <td class="mono">{{ src.id }}</td>
+            <td class="mono cell-id" :title="src.id">{{ src.id.slice(0, 10) }}</td>
             <td class="col-act">
               <t-space size="small">
-                <t-button size="small" variant="text" @click="emit('inspectSource', src.id)">查看分块</t-button>
+                <t-button size="small" variant="text" theme="primary" @click="emit('inspectSource', src.id)">查看分块</t-button>
                 <t-button
-                  v-if="authStore.canUpload && src.status === 'failed'"
+                  v-if="authStore.canUpload && (src.status === 'failed' || src.status === 'chunked')"
                   size="small"
                   variant="text"
                   theme="warning"
                   :loading="retryingId === src.id"
                   @click="handleRetry(src)"
                 >
-                  重试
+                  {{ src.status === "chunked" ? "继续向量化" : "重试" }}
+                </t-button>
+                <t-button
+                  v-if="authStore.canUpload && src.status === 'ready' && src.graph_status === 'failed'"
+                  size="small"
+                  variant="text"
+                  theme="warning"
+                  :loading="rebuildingGraphId === src.id"
+                  @click="handleRebuildSourceGraph(src)"
+                >
+                  重建图谱
                 </t-button>
                 <t-button v-if="authStore.canUpload" size="small" variant="text" theme="danger" @click="confirmDelete(src)">删除</t-button>
               </t-space>
@@ -243,7 +354,7 @@ onBeforeUnmount(() => clearPoll());
       :confirm-btn="{ content: '开始上传并入库', loading: uploading, disabled: !pickedFile }"
       @confirm="submitUpload"
     >
-      <t-form layout="vertical">
+      <t-form label-align="top">
         <t-form-item label="解析引擎（可选，留空按服务端默认）">
           <t-select v-model="engine" clearable placeholder="自动（docreader / 本地兜底）">
             <t-option value="builtin" label="WeKnora builtin" />
@@ -259,7 +370,9 @@ onBeforeUnmount(() => clearPoll());
           <div class="drop-area" @click="fileInput?.click()">
             <t-icon name="upload" size="20px" />
             <span v-if="pickedFile">{{ pickedFile.name }} ({{ (pickedFile.size / 1024).toFixed(1) }} KiB)</span>
-            <span v-else>点击选择文档（.pdf / .docx / .txt / .md / .xlsx / .html / 图片）</span>
+            <span v-else>
+              点击选择文档（.pdf / .docx / .txt / .md / .xlsx / .html / 图片，单文件不超过 {{ maxUploadMb }} MiB）
+            </span>
           </div>
           <input
             ref="fileInput"
@@ -284,7 +397,8 @@ onBeforeUnmount(() => clearPoll());
   flex-wrap: wrap;
 }
 .toolbar-info {
-  font-size: 13px;
+  font-family: var(--app-font-family-mono);
+  font-size: 11.5px;
   color: var(--td-text-color-secondary);
 }
 .toolbar-actions {
@@ -295,9 +409,9 @@ onBeforeUnmount(() => clearPoll());
   margin-bottom: 12px;
 }
 .table-card {
-  border: 1px solid var(--td-component-stroke);
-  border-radius: var(--app-radius-lg);
-  background: var(--td-bg-color-container);
+  border-top: 2px solid var(--rh-ink);
+  background: var(--rh-card);
+  border-bottom: 1px solid var(--rh-hairline-strong);
   overflow-x: auto;
 }
 .wk-table {
@@ -306,40 +420,67 @@ onBeforeUnmount(() => clearPoll());
   font-size: 13px;
   th {
     text-align: left;
-    padding: 10px 14px;
-    font-size: 12px;
-    color: var(--td-text-color-secondary);
-    background: var(--td-bg-color-secondarycontainer);
-    border-bottom: 1px solid var(--td-component-stroke);
+    padding: 11px 14px;
+    font-family: var(--app-font-family-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    color: #f2f0eb;
+    background: #111214;
+    white-space: nowrap;
   }
   td {
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--td-component-stroke);
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--rh-hairline);
+    vertical-align: middle;
+  }
+  tbody tr {
+    transition: background-color 120ms ease;
+    &:hover {
+      background: var(--rh-accent-soft);
+    }
   }
   tr:last-child td {
-    border-bottom: none;
+    border-bottom: 0;
   }
 }
-.cell-name { font-weight: 600; }
-.mono { font-family: var(--app-font-family-mono); font-size: 12px; color: var(--td-text-color-placeholder); }
-.col-act { text-align: right; }
+.cell-name {
+  font-weight: 700;
+  color: var(--td-text-color-primary);
+}
+.cell-id {
+  white-space: nowrap;
+}
+.mono {
+  font-family: var(--app-font-family-mono);
+  font-size: 11.5px;
+  color: var(--td-text-color-placeholder);
+}
+.col-act { text-align: right; white-space: nowrap; }
 .status-cell { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.err-msg { font-size: 12px; color: var(--td-error-color); margin-top: 2px; }
-.pager { margin-top: 14px; display: flex; justify-content: center; gap: 10px; }
+.inline-job-prog { margin-top: 6px; min-width: 140px; max-width: 220px; }
+.inline-job-text { font-size: 11px; color: var(--td-text-color-secondary); margin-bottom: 2px; }
+.err-msg { font-size: 12px; color: var(--td-error-color); margin-top: 2px; overflow-wrap: anywhere; }
+.pager { margin-top: 16px; display: flex; justify-content: center; gap: 10px; }
 .drop-area {
   width: 100%;
-  padding: 16px;
+  min-width: 0;
+  padding: 18px;
   border: 1.5px dashed var(--td-component-border);
-  border-radius: var(--app-radius-md);
   background: var(--td-bg-color-secondarycontainer);
   display: flex;
   align-items: center;
   gap: 10px;
   cursor: pointer;
   color: var(--td-text-color-secondary);
+  word-break: break-word;
+  :deep(.t-icon) {
+    flex-shrink: 0;
+  }
   &:hover {
-    border-color: var(--td-brand-color);
-    color: var(--td-brand-color);
+    border-color: var(--rh-ink);
+    background: var(--rh-accent-soft);
+    color: var(--rh-ink);
   }
 }
 .hidden-file { display: none; }

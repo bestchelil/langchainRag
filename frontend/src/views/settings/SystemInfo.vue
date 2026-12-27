@@ -68,23 +68,39 @@ onMounted(() => void refresh());
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
   h3 { margin: 0; font-size: 14.5px; }
   p { margin: 4px 0 0; font-size: 12.5px; color: var(--td-text-color-secondary); }
 }
 .health-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 .health-card {
   padding: 14px 16px;
-  border-radius: var(--app-radius-lg);
-  border: 1px solid var(--td-component-stroke);
+  border: 1px solid var(--rh-hairline-strong);
   background: var(--td-bg-color-secondarycontainer);
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
   font-size: 13px;
+  :deep(.t-tag) {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--app-font-family-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+@media (max-width: 600px) {
+  .health-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

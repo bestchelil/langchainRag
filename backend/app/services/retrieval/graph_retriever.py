@@ -25,7 +25,7 @@ from backend.app.core.ports import (
     RerankerProvider,
     VectorStore,
 )
-from backend.app.services.graph_rag import MySQLGraphStore, extract_query_entities
+from backend.app.services.graph_rag import extract_query_entities, get_graph_store
 from backend.app.services.retrieval.budget import (
     allocate_dual_track_budget,
     build_graph_summary,
@@ -62,7 +62,7 @@ class HybridGraphRetriever(KnowledgeRetriever):
             reranker=reranker,
             settings=settings,
         )
-        self.graph_store: GraphStore = graph_store or MySQLGraphStore(session)
+        self.graph_store: GraphStore = graph_store or get_graph_store(session, self.settings)
         self.entity_llm = entity_llm
 
     def _is_graph_enabled(

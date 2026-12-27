@@ -150,6 +150,9 @@ class GraphStore(Protocol):
         *,
         knowledge_base_id: str,
         query: str | None = None,
-        limit: int = 80,
-        max_relations: int = 200,
+        limit: int = 120,
+        max_relations: int = 400,
+        include_isolated: bool = True,
+        sort_by: str = "degree",
+        source_id: str | None = None,
     ) -> dict[str, Any]: ...

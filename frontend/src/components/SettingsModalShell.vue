@@ -49,8 +49,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   position: fixed;
   inset: 0;
   z-index: var(--z-modal);
-  background: rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(2px);
+  background: rgba(12, 16, 20, 0.6);
+  backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -61,9 +61,9 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   width: min(960px, 100%);
   height: min(680px, calc(100dvh - 40px));
   display: flex;
-  border-radius: var(--app-radius-xl);
   background: var(--td-bg-color-container);
-  border: 1px solid var(--td-component-stroke);
+  border: 1px solid var(--rh-ink);
+  border-top: 3px solid var(--rh-orange);
   box-shadow: var(--td-shadow-3);
   overflow: hidden;
 }
@@ -79,24 +79,27 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 24px;
+  padding: 14px 20px 14px 24px;
   border-bottom: 1px solid var(--td-component-stroke);
 }
 
 .wk-settings-close {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--app-radius-sm);
+  width: 34px;
+  height: 34px;
   border: 0;
-  background: transparent;
-  color: var(--td-text-color-secondary);
+  background: var(--rh-ink);
+  color: var(--rh-ink-inverse);
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background-color 140ms var(--ease-settle), color 140ms var(--ease-settle), transform 180ms var(--ease-settle);
 
   &:hover {
-    background: var(--td-bg-color-secondarycontainer);
-    color: var(--td-text-color-primary);
+    background: var(--rh-orange);
+    color: #111214;
+    svg {
+      transform: rotate(90deg);
+    }
   }
 }
 

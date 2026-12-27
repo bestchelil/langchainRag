@@ -37,7 +37,7 @@ def test_cron_validation_and_matching() -> None:
     # 2026-12-16 是周三 (weekday=2 -> cron_dow=3)
     dt_match = datetime(2026, 12, 16, 10, 30, tzinfo=UTC)
     dt_miss_min = datetime(2026, 12, 16, 10, 31, tzinfo=UTC)
-    dt_miss_dow = datetime(2026, 12, 19, 10, 30, tzinfo=UTC)  # Saturday
+    dt_miss_dow = datetime(2026, 12, 19, 10, 30, tzinfo=UTC)  # 周六
     assert cron_matches("*/15 9-17 * * 1-5", dt_match) is True
     assert cron_matches("*/15 9-17 * * 1-5", dt_miss_min) is False
     assert cron_matches("*/15 9-17 * * 1-5", dt_miss_dow) is False

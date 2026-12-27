@@ -28,6 +28,11 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     """读取/生成 request_id，回写响应头 X-Request-ID。"""
 
     async def dispatch(self, request: Request, call_next):
+        """
+        生成 request_id 并注入到上下文变量中，确保在同一个请求的所有日志中都能获取到相同的 request_id
+        :param
+        call_next: 下一个中间件或最终的请求处理函数
+        """
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         token = request_id_var.set(request_id)
         try:

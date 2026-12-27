@@ -40,11 +40,11 @@ export const useUIStore = defineStore("ui", () => {
     sidebarCollapsed.value ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth.value,
   );
 
-  // Settings modal state (synchronized with /platform/settings)
+  // 设置弹窗状态（与 /platform/settings 路由同步）
   const showSettingsModal = ref(false);
   const settingsInitialSection = ref<string>("general");
 
-  // Knowledge base create/edit modal state
+  // 知识库创建/编辑弹窗状态
   const showKBEditorModal = ref(false);
   const kbEditorMode = ref<"create" | "edit">("create");
   const kbEditorKbId = ref<string | null>(null);

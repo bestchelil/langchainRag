@@ -7,11 +7,12 @@ import io
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import fitz
 import pytest
 from docx import Document as DocxDocument
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -354,3 +355,72 @@ class TestZeroCouplingAndIntegration:
             db_session.scalars(select(KnowledgeChunk).where(KnowledgeChunk.source_id == src.id))
         )
         assert len(chunks) == reparsed.parent_count + reparsed.child_count
+
+    def test_upload_limits_single_source_of_truth(
+        self, client: TestClient, user_factory, db_session: Session
+    ) -> None:
+        from backend.app.config import UPLOAD_ENVELOPE_SLACK_BYTES, Settings
+        from backend.db.models import Role, Tenant
+
+        base = {
+            "deepseek_api_key": "test-key",
+            "database_url": "sqlite:///:memory:",
+            "jwt_secret_key": "test-secret-key-at-least-32-chars-long",
+        }
+        s_default = Settings(_env_file=None, **base)
+        assert s_default.max_file_size_mb == 50
+        assert s_default.max_upload_size == 50
+        assert s_default.kb_max_upload_bytes == 50 * 1024 * 1024
+
+        s_weknora = Settings(_env_file=None, max_file_size_mb=80, **base)
+        assert s_weknora.max_upload_size == 80
+        assert s_weknora.kb_max_upload_bytes == 80 * 1024 * 1024
+
+        s_legacy = Settings(_env_file=None, max_upload_size=32, **base)
+        assert s_legacy.max_file_size_mb == 32
+        assert s_legacy.kb_max_upload_bytes == 32 * 1024 * 1024
+
+        s_bytes = Settings(_env_file=None, kb_max_upload_bytes=128, **base)
+        assert s_bytes.max_file_size_mb == 1
+        assert s_bytes.max_upload_size == 1
+        assert s_bytes.kb_max_upload_bytes == 128
+
+        tenant = Tenant(id="t-upload-limits", name="Upload Limits Tenant")
+        db_session.add(tenant)
+        db_session.flush()
+        _, headers = user_factory("uploader_lim", role=Role.uploader, tenant_id=tenant.id)
+
+        resp = client.get("/api/knowledge-bases/upload-limits", headers=headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["max_upload_size_bytes"] > 0
+        assert body["max_upload_size_mb"] >= 1
+        assert body["envelope_slack_bytes"] == UPLOAD_ENVELOPE_SLACK_BYTES
+
+        kb_resp = client.post(
+            "/api/knowledge-bases",
+            json={"name": "lim-kb", "description": "test"},
+            headers=headers,
+        )
+        assert kb_resp.status_code == 201
+        kb_id = kb_resp.json()["id"]
+
+        from backend.app.api.knowledge_bases import get_settings
+
+        app = cast(FastAPI, client.app)
+        tiny_settings = make_test_settings(kb_max_upload_bytes=10)
+        orig = app.dependency_overrides.get(get_settings)
+        app.dependency_overrides[get_settings] = lambda: tiny_settings
+        try:
+            too_big = client.post(
+                f"/api/knowledge-bases/{kb_id}/sources/upload",
+                files={"file": ("big.txt", b"x" * 11, "text/plain")},
+                headers=headers,
+            )
+            assert too_big.status_code == 413
+            assert "1 MiB" in too_big.json()["message"]
+        finally:
+            if orig is None:
+                app.dependency_overrides.pop(get_settings, None)
+            else:
+                app.dependency_overrides[get_settings] = orig

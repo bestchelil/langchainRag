@@ -1,4 +1,4 @@
-"""End-to-end KB document ingestion: parse, store images/remap offsets, chunk, VLM captions."""
+"""知识库端到端文档入库：解析、图片落盘与偏移重映射、切分、VLM 图片描述。"""
 
 from __future__ import annotations
 
@@ -23,17 +23,57 @@ from backend.docparser import (
     ParsedDocument,
     ParsedImage,
     ParserConfig,
+    ParserEngineRule,
     SourceSpan,
     parse_document,
 )
 from backend.docparser.validator import validate_and_sniff
 
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
-_VALID_ENGINES = frozenset({"auto", "local", "builtin", "opendataloader"})
+_VALID_ENGINES = frozenset(
+    {
+        "auto",
+        "local",
+        "simple",
+        "builtin",
+        "markitdown",
+        "opendataloader",
+        "mineru",
+        "mineru_cloud",
+        "paddleocr_vl",
+        "paddleocr_vl_cloud",
+    }
+)
 
 
-def build_parser_config(settings: Any, *, engine: str | None = None) -> ParserConfig:
-    """将全局 Settings 与请求级 engine 映射为 docparser 独立配置对象。"""
+def _parse_engine_rules(raw_rules: Any) -> tuple[ParserEngineRule, ...]:
+    if not isinstance(raw_rules, (list, tuple)):
+        return ()
+    out: list[ParserEngineRule] = []
+    for item in raw_rules:
+        if not isinstance(item, dict):
+            continue
+        fts = item.get("file_types")
+        eng = str(item.get("engine") or "").strip().lower()
+        if isinstance(fts, (list, tuple)) and fts and eng:
+            out.append(
+                ParserEngineRule(
+                    file_types=tuple(
+                        str(ft).strip().lower().lstrip(".") for ft in fts if str(ft).strip()
+                    ),
+                    engine=eng,
+                )
+            )
+    return tuple(out)
+
+
+def build_parser_config(
+    settings: Any,
+    *,
+    engine: str | None = None,
+    chunk_config: dict[str, Any] | None = None,
+) -> ParserConfig:
+    """将全局 Settings 与知识库级 chunk_config 映射为 docparser 独立配置对象。"""
     raw_engine = (
         str(engine or "").strip()
         or str(getattr(settings, "docreader_engine", "auto") or "").strip()
@@ -44,14 +84,41 @@ def build_parser_config(settings: Any, *, engine: str | None = None) -> ParserCo
         raise ValueError(f"不支持的 docparser engine: {raw_engine}")
     chosen_engine = cast(EngineType, raw_engine)
 
+    docreader_address = str(getattr(settings, "docreader_address", "") or "").strip()
+    docreader_proto_dir = str(getattr(settings, "docreader_proto_dir", "") or "").strip()
+    if docreader_address and not docreader_proto_dir:
+        docreader_proto_dir = str(
+            Path(__file__).resolve().parents[3] / "proto" / "docreader"
+        )
+
+    raw_rules = (chunk_config or {}).get("parser_engine_rules")
+    if raw_rules is None:
+        raw_rules = getattr(settings, "docreader_parser_rules", ())
+
+    overrides: dict[str, str] = {}
+    for key in (
+        "mineru_endpoint",
+        "mineru_api_key",
+        "mineru_server_api_key",
+        "paddleocr_vl_endpoint",
+        "paddleocr_vl_cloud_token",
+    ):
+        val = str(getattr(settings, key, "") or "").strip()
+        if val:
+            overrides[key] = val
+    force_scanned = bool(getattr(settings, "pdf_force_scanned", False))
+    if force_scanned:
+        overrides["pdf_force_scanned"] = "true"
+
     return ParserConfig(
         engine=chosen_engine,
-        max_file_bytes=int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024)),
+        max_file_bytes=int(getattr(settings, "kb_max_upload_bytes", 50 * 1024 * 1024)),
         layout_grouping_enabled=bool(getattr(settings, "layout_grouping_enabled", False)),
         layout_max_chars=int(getattr(settings, "layout_max_chars", 1200)),
         extract_pdf_images=bool(getattr(settings, "extract_pdf_images", True)),
-        docreader_address=str(getattr(settings, "docreader_address", "") or "").strip(),
-        docreader_proto_dir=str(getattr(settings, "docreader_proto_dir", "") or "").strip(),
+        pdf_force_scanned=force_scanned,
+        docreader_address=docreader_address,
+        docreader_proto_dir=docreader_proto_dir,
         docreader_tls=bool(getattr(settings, "docreader_tls", False)),
         docreader_auth_token=str(getattr(settings, "docreader_auth_token", "") or "").strip(),
         docreader_timeout=float(getattr(settings, "docreader_timeout", 1800.0)),
@@ -62,6 +129,8 @@ def build_parser_config(settings: Any, *, engine: str | None = None) -> ParserCo
                 getattr(settings, "allow_local_fallback", False),
             )
         ),
+        parser_engine_rules=_parse_engine_rules(raw_rules),
+        engine_overrides=overrides,
     )
 
 
@@ -87,7 +156,7 @@ def rewrite_images_and_remap_spans(
     spans: tuple[SourceSpan, ...],
     url_map: dict[str, str],
 ) -> tuple[str, list[SourceSpan]]:
-    """Rewrite markdown image refs to KB asset URLs and shift SourceSpan offsets."""
+    """将 Markdown 图片引用重写为知识库资产 URL 并同步平移 SourceSpan 偏移。"""
     if not url_map or not markdown:
         return markdown, list(spans)
 
@@ -144,7 +213,7 @@ def _page_for_offset(spans: list[SourceSpan], start: int, end: int) -> int | Non
 
 
 def build_kb_vlm_fn(settings: Any) -> Callable[[ParsedImage], str] | None:
-    """Build synchronous image caption callable when KB VLM is configured and enabled."""
+    """在知识库已配置并启用 VLM 时构建同步图片描述回调。"""
     if not getattr(settings, "kb_vlm_enabled", False):
         return None
     base_url = str(getattr(settings, "kb_vlm_base_url", "") or "").strip()
@@ -235,7 +304,7 @@ def populate_source_chunks_from_parsed(
     chunk_config: dict[str, Any] | None = None,
     vlm_fn: Callable[[ParsedImage], str] | None = None,
 ) -> tuple[int, int, int]:
-    """Store images, rewrite URLs/spans, split protected parent/child chunks & VLM captions."""
+    """保存图片、重写 URL/偏移、执行受保护的父子切分并生成 VLM 图片描述。"""
     url_map: dict[str, str] = {}
     stored_images: list[tuple[ParsedImage, str]] = []
     if parsed.images:
@@ -374,7 +443,7 @@ def stage_kb_source(
     existing_source: KnowledgeSource | None = None,
 ) -> tuple[KnowledgeSource, bool]:
     """校验上传文件、按 sha256 判重并将原文件安全落盘，返回 (source, should_process)。"""
-    max_bytes = int(getattr(settings, "kb_max_upload_bytes", 20 * 1024 * 1024))
+    max_bytes = int(getattr(settings, "kb_max_upload_bytes", 50 * 1024 * 1024))
     validated = validate_and_sniff(content, filename=filename, max_file_bytes=max_bytes)
 
     existing: KnowledgeSource | None = existing_source
@@ -461,7 +530,8 @@ def parse_and_chunk_staged_source(
     vlm_fn: Callable[[ParsedImage], str] | None = None,
 ) -> IngestPipelineResult:
     """读取已暂存的源文件，推进状态 parsing -> docparser 解析 -> 父子切分 -> chunked。"""
-    cfg = build_parser_config(settings, engine=engine)
+    chunk_config = kb.chunk_config if kb is not None else None
+    cfg = build_parser_config(settings, engine=engine, chunk_config=chunk_config)
     source.status = "parsing"
     source.failed_stage = None
     source.error_message = None

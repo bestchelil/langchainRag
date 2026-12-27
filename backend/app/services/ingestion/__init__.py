@@ -1,4 +1,4 @@
-"""Unified multimodal document ingestion package."""
+"""统一多模态文档入库模块。"""
 
 from backend.app.services.ingestion.pipeline import (
     IngestPipelineResult,

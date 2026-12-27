@@ -156,49 +156,55 @@ const parentBlocks = computed(() => {
 
 <style scoped lang="less">
 .ref-drawer {
-  width: 380px;
+  width: min(390px, 90vw);
   flex-shrink: 0;
   height: 100%;
-  border-left: 1px solid var(--td-component-stroke);
-  background: var(--td-bg-color-sidebar);
+  border-left: 1px solid var(--td-component-border);
+  background: var(--td-bg-color-page);
   display: flex;
   flex-direction: column;
 }
 .ref-head {
-  height: var(--app-chat-header-height, 44px);
+  height: var(--app-chat-header-height, 54px);
   padding: 0 14px 0 18px;
   border-bottom: 1px solid var(--td-component-stroke);
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 13.5px;
+  strong {
+    font-weight: 800;
+  }
 }
 .ref-body {
   flex: 1;
   overflow-y: auto;
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 .ref-section h4 {
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--td-text-color-secondary);
+  font-weight: 800;
+  color: var(--td-text-color-primary);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--td-component-stroke);
 }
 .ref-card {
-  padding: 10px 12px;
-  border-radius: var(--app-radius-md);
-  background: var(--td-bg-color-container);
-  border: 1px solid var(--td-component-stroke);
-  margin-bottom: 8px;
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--td-component-stroke);
+  &:last-child {
+    border-bottom: 0;
+  }
   p {
     margin: 6px 0 0;
     font-size: 12.5px;
-    line-height: 1.6;
+    line-height: 1.65;
     color: var(--td-text-color-secondary);
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 }
 .ref-card-head {
@@ -213,14 +219,17 @@ const parentBlocks = computed(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
-  font-size: 11px;
+  font-family: var(--app-font-family-mono);
+  font-size: 10.5px;
   color: var(--td-text-color-placeholder);
+  font-variant-numeric: tabular-nums;
 }
 .chunk-id {
-  margin-top: 4px;
-  font-size: 11px;
+  margin-top: 5px;
+  font-size: 10.5px;
   font-family: var(--app-font-family-mono);
   color: var(--td-text-color-placeholder);
+  word-break: break-all;
 }
 .parent-box {
   margin-top: 6px;
@@ -228,8 +237,13 @@ const parentBlocks = computed(() => {
   color: var(--td-text-color-secondary);
   summary {
     cursor: pointer;
-    color: var(--td-brand-color);
-    font-weight: 500;
+    color: var(--rh-ink);
+    font-weight: 700;
+    text-decoration: underline;
+    text-decoration-color: var(--rh-accent);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+    display: inline-block;
   }
 }
 .channel-tags {
@@ -239,7 +253,10 @@ const parentBlocks = computed(() => {
   margin-top: 4px;
 }
 .graph-triple-card {
-  border-left: 3px solid var(--td-brand-color);
+  padding: 10px 12px;
+  margin-bottom: 6px;
+  border: 1px solid var(--rh-hairline);
+  background: var(--rh-card);
 }
 .triple-row {
   display: flex;
@@ -249,11 +266,14 @@ const parentBlocks = computed(() => {
   font-size: 12.5px;
 }
 .triple-node {
-  font-weight: 600;
-  color: var(--td-text-color-primary);
+  font-weight: 700;
+  color: var(--rh-ink);
 }
 .triple-rel {
-  font-size: 12px;
-  color: var(--td-brand-color);
+  font-family: var(--app-font-family-mono);
+  font-size: 11px;
+  color: var(--rh-ink);
+  background: var(--rh-accent-soft);
+  padding: 1px 5px;
 }
 </style>

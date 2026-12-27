@@ -19,6 +19,14 @@ def test_auth_login_and_me(client: TestClient, user_factory) -> None:
     assert me_resp.status_code == 200
     assert me_resp.json()["data"]["user"]["id"] == user.id
 
+    # 默认关闭限流：连续尝试超过 5 次不会触发 429
+    for _ in range(7):
+        resp = client.post(
+            "/api/auth/token",
+            data={"username": "alice", "password": "wrong-password"},
+        )
+        assert resp.status_code == 401
+
 
 def test_kb_crud_and_tenant_rbac_isolation(
     client: TestClient, user_factory, tenant_factory

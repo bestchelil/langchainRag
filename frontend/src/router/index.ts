@@ -90,7 +90,7 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = to.meta.title ? String(to.meta.title) : "工作台";
-  document.title = `${title} · WeKnora 知识库`;
+  document.title = `${title} · langchainRag`;
 });
 
 export function watchSession() {

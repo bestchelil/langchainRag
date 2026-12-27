@@ -222,7 +222,7 @@ def test_multi_kb_hybrid_retrieval_isolation_and_parent_dedup(db_session: Sessio
                 "dense_score": 0.85,
                 "sparse_score": 3.0,
             },
-            # KB2 generation=1
+            # KB2 代数=1
             {
                 "id": "kb2-c0",
                 "knowledge_base_id": kb2.id,

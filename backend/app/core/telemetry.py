@@ -1,4 +1,4 @@
-"""Optional OpenTelemetry tracing setup for FastAPI (OTLP/Jaeger compatible)."""
+"""FastAPI 可选的 OpenTelemetry 链路追踪初始化（兼容 OTLP/Jaeger）。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 def setup_telemetry(app: FastAPI, settings: Settings) -> bool:
-    """Instrument FastAPI when `otel_enabled=True` and OpenTelemetry packages exist."""
+    """在 `otel_enabled=True` 且已安装 OpenTelemetry 依赖时为 FastAPI 接入追踪。"""
     if not settings.otel_enabled:
         return False
     try:
@@ -29,7 +29,7 @@ def setup_telemetry(app: FastAPI, settings: Settings) -> bool:
             BatchSpanProcessor,
         )
     except ImportError:
-        logger.warning("OpenTelemetry packages not installed; skipping instrumentation")
+        logger.warning("未安装 OpenTelemetry 依赖包，跳过链路追踪接入")
         return False
 
     resource = Resource.create({"service.name": settings.otel_service_name})

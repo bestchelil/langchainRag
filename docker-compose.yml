@@ -4,10 +4,23 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme}
       MYSQL_DATABASE: gov_rag
+    command:
+      - --performance-schema=OFF
+      - --innodb-buffer-pool-size=64M
+      - --innodb-log-buffer-size=8M
+      - --max-connections=64
+      - --table-open-cache=400
+      - --table-definition-cache=400
+      - --tmp-table-size=8M
+      - --max-heap-table-size=8M
+      - --thread-cache-size=8
+      - --key-buffer-size=8M
     ports:
       - "3306:3306"
     volumes:
       - mysql_data:/var/lib/mysql
+    mem_limit: ${MYSQL_MEM_LIMIT:-384m}
+    mem_reservation: 128m
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\""]
       interval: 10s
@@ -17,8 +30,11 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "6379:6379"
+    mem_limit: ${REDIS_MEM_LIMIT:-128m}
+    mem_reservation: 32m
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -30,15 +46,23 @@ services:
     environment:
       - ETCD_AUTO_COMPACTION_MODE=revision
       - ETCD_AUTO_COMPACTION_RETENTION=1000
-      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_QUOTA_BACKEND_BYTES=2147483648
+      - GOMEMLIMIT=96MiB
+      - GOGC=50
     command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls=http://0.0.0.0:2379
+    mem_limit: ${ETCD_MEM_LIMIT:-192m}
+    mem_reservation: 32m
 
   minio:
     image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
     environment:
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadmin
+      GOMEMLIMIT: 128MiB
+      GOGC: "50"
     command: minio server /minio_data
+    mem_limit: ${MINIO_MEM_LIMIT:-256m}
+    mem_reservation: 64m
 
   milvus:
     image: milvusdb/milvus:v2.5.4
@@ -46,9 +70,15 @@ services:
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
+      GOMEMLIMIT: 450MiB
+      GOGC: "50"
+      MALLOC_ARENA_MAX: "2"
     ports:
       - "19530:19530"
       - "9091:9091"
+    mem_limit: ${MILVUS_MEM_LIMIT:-768m}
+    mem_reservation: 256m
+    restart: on-failure
     depends_on:
       - etcd
       - minio
@@ -76,14 +106,31 @@ services:
       MILVUS_URI: http://milvus:19530
       ISOLATED_MILVUS_URI: http://milvus:19530
       ISOLATED_MILVUS_COLLECTION: ${ISOLATED_MILVUS_COLLECTION:-kb_isolated_chunks}
+      DOCREADER_ADDRESS: docreader:50051
+      DOCREADER_PROTO_DIR: /app/backend/proto/docreader
+      DOCREADER_ENGINE: ${DOCREADER_ENGINE:-auto}
+      DOCREADER_ALLOW_LOCAL_FALLBACK: "true"
+      NEO4J_ENABLE: "${NEO4J_ENABLE:-false}"
+      NEO4J_URI: "${NEO4J_URI:-bolt://neo4j:7687}"
+      NEO4J_USERNAME: "${NEO4J_USERNAME:-neo4j}"
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-password}"
+      MAX_FILE_SIZE_MB: "${MAX_FILE_SIZE_MB:-50}"
       HOST: 0.0.0.0
       PORT: "8000"
       RELOAD: "false"
+      DB_POOL_SIZE: "${API_DB_POOL_SIZE:-4}"
+      DB_MAX_OVERFLOW: "${API_DB_MAX_OVERFLOW:-6}"
+      MALLOC_ARENA_MAX: "2"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
     command: >
       sh -c "alembic upgrade head &&
              uvicorn main:app --host 0.0.0.0 --port 8000"
     ports:
       - "8000:8000"
+    mem_limit: ${API_MEM_LIMIT:-640m}
+    mem_reservation: 256m
     restart: on-failure
     healthcheck:
       test:
@@ -122,7 +169,31 @@ services:
       MILVUS_URI: http://milvus:19530
       ISOLATED_MILVUS_URI: http://milvus:19530
       ISOLATED_MILVUS_COLLECTION: ${ISOLATED_MILVUS_COLLECTION:-kb_isolated_chunks}
-    command: python -m celery -A backend.app.core.celery_app:celery_app worker --loglevel=info
+      DOCREADER_ADDRESS: docreader:50051
+      DOCREADER_PROTO_DIR: /app/backend/proto/docreader
+      DOCREADER_ENGINE: ${DOCREADER_ENGINE:-auto}
+      DOCREADER_ALLOW_LOCAL_FALLBACK: "true"
+      NEO4J_ENABLE: "${NEO4J_ENABLE:-false}"
+      NEO4J_URI: "${NEO4J_URI:-bolt://neo4j:7687}"
+      NEO4J_USERNAME: "${NEO4J_USERNAME:-neo4j}"
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:-password}"
+      MAX_FILE_SIZE_MB: "${MAX_FILE_SIZE_MB:-50}"
+      DB_POOL_SIZE: "${WORKER_DB_POOL_SIZE:-2}"
+      DB_MAX_OVERFLOW: "${WORKER_DB_MAX_OVERFLOW:-4}"
+      MALLOC_ARENA_MAX: "2"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    command: >
+      python -m celery -A backend.app.core.celery_app:celery_app worker
+      --loglevel=info
+      --pool=${CELERY_WORKER_POOL:-threads}
+      --concurrency=${CELERY_WORKER_CONCURRENCY:-2}
+      --without-gossip
+      --without-mingle
+    mem_limit: ${WORKER_MEM_LIMIT:-768m}
+    mem_reservation: 256m
+    cpus: 1.5
     restart: on-failure
     depends_on:
       mysql:
@@ -146,13 +217,79 @@ services:
       DATABASE_URL: mysql+pymysql://root:${MYSQL_ROOT_PASSWORD:-changeme}@mysql:3306/gov_rag?charset=utf8mb4
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "2"
+      MALLOC_ARENA_MAX: "2"
     command: python -m celery -A backend.app.core.celery_app:celery_app beat --loglevel=info
+    mem_limit: ${BEAT_MEM_LIMIT:-192m}
+    mem_reservation: 64m
     restart: on-failure
     depends_on:
       mysql:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  docreader:
+    image: langchainrag-backend:latest
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      DOCREADER_GRPC_HOST: 0.0.0.0
+      DOCREADER_GRPC_PORT: "50051"
+      DOCREADER_GRPC_MAX_WORKERS: "${DOCREADER_GRPC_MAX_WORKERS:-2}"
+      MAX_FILE_SIZE_MB: "${MAX_FILE_SIZE_MB:-50}"
+      DOCREADER_PROTO_DIR: /app/backend/proto/docreader
+      MALLOC_ARENA_MAX: "2"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    command: python -m backend.docparser.grpc_server
+    ports:
+      - "${DOCREADER_HOST_PORT:-50151}:50051"
+    mem_limit: ${DOCREADER_MEM_LIMIT:-512m}
+    mem_reservation: 128m
+    restart: on-failure
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s = socket.create_connection(('127.0.0.1', 50051), timeout=3); s.close()",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  neo4j:
+    image: neo4j:2025.10.1
+    profiles: ["neo4j", "full"]
+    environment:
+      NEO4J_AUTH: "${NEO4J_USERNAME:-neo4j}/${NEO4J_PASSWORD:-password}"
+      NEO4J_apoc_export_file_enabled: "true"
+      NEO4J_apoc_import_file_enabled: "true"
+      NEO4J_apoc_import_file_use__neo4j__config: "true"
+      NEO4JLABS_PLUGINS: '["apoc"]'
+    ports:
+      - "${NEO4J_HTTP_PORT:-7474}:7474"
+      - "${NEO4J_BOLT_PORT:-7687}:7687"
+    volumes:
+      - neo4j_data:/data
+    mem_limit: ${NEO4J_MEM_LIMIT:-1024m}
+    mem_reservation: 512m
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u \"$$NEO4J_AUTH\" || exit 0"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   frontend:
     image: langchainrag-frontend:latest
@@ -161,6 +298,8 @@ services:
       dockerfile: Dockerfile
     ports:
       - "80:80"
+    mem_limit: ${FRONTEND_MEM_LIMIT:-64m}
+    mem_reservation: 16m
     restart: on-failure
     depends_on:
       api:
@@ -168,3 +307,4 @@ services:
 
 volumes:
   mysql_data:
+  neo4j_data:

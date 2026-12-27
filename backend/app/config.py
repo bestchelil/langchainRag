@@ -8,17 +8,23 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 后端包根目录（backend/），upload_path 等相对路径以此为基准解析。
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
+# 参考 WeKnora internal/utils/filesize.go：全链路统一使用单一部署期上限（默认 50 MiB）
+DEFAULT_MAX_FILE_SIZE_MB = 50
+# multipart / gRPC 封包余量（1 MiB），避免刚好达到上限的文件因协议头被误拒
+UPLOAD_ENVELOPE_SLACK_BYTES = 1024 * 1024
+
 
 class Settings(BaseSettings):
-    app_name: str = "技术文档知识库"
-    qa_assistant_role: str = Field(default="技术文档问答助手", min_length=1, max_length=200)
+    app_name: str = "langchainRag 知识库"
+    qa_assistant_role: str = Field(default="知识库问答助手", min_length=1, max_length=200)
     debug: bool = False  # 生产默认关闭；本地开发在 .env 里显式 DEBUG=true
     api_prefix: str = "/api"
 
@@ -37,21 +43,23 @@ class Settings(BaseSettings):
     db_max_overflow: int = 20  # 峰值可额外扩容的连接数
     db_pool_timeout: int = 30  # 取连接超时（秒）
 
-    # 上传
+    # 上传（统一以 MAX_FILE_SIZE_MB 为单一事实源；保留旧别名字段兼容已有配置）
     upload_path: Path = BACKEND_ROOT / "data" / "upload"
-    max_upload_size: int = Field(default=20, gt=0)  # 单位：MiB（1024² 字节）
+    max_file_size_mb: int | None = Field(default=None, gt=0)
+    max_upload_size: int = Field(default=DEFAULT_MAX_FILE_SIZE_MB, gt=0)  # 单位：MiB（旧别名）
 
     # —— Embedding（OpenAI 兼容端点；DeepSeek 不提供 embeddings，需单独接）——
     embedding_base_url: str = ""  # 留空 = 未启用向量化；填兼容 /embeddings 的端点
     embedding_api_key: str = ""  # 向量化必须填，否则 index 会明确报错
     embedding_model: str = "BAAI/bge-m3"  # 默认 bge-m3（1024 维）
     embedding_dim: int = 1024  # 必须与 embedding_model 实际输出维度一致，建 collection 用
+    embedding_batch_size: int = Field(default=10, ge=1, le=256)  # 单次 /embeddings 切片条数
 
     # —— Milvus ——
     milvus_uri: str = "./milvus.db"  # Lite；Docker standalone 改 http://localhost:19530
     milvus_collection: str = "tech_doc_chunks"
     milvus_batch_size: int = 100  # 单次 insert 条数
-    # Isolated knowledge-vector path; blank by default to prevent legacy fallback.
+    # 隔离知识库向量路径；默认留空以防止回退到旧集合。
     isolated_milvus_uri: str = ""
     isolated_milvus_collection: str = ""
 
@@ -70,6 +78,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str  # 必填：JWT 签名密钥，生产从 KMS/密钥平台注入
     jwt_algorithm: str = "HS256"  # 签名算法
     jwt_expire_minutes: int = Field(default=30, gt=0)  # 所有角色的过期时间（分钟）
+    rate_limit_enabled: bool = False  # 默认关闭接口限流；需要时可通过 RATE_LIMIT_ENABLED=true 开启
     cors_origins: list[str] = []  # CORS 白名单，.env 里写 JSON 数组
 
     # —— 检索链路（父子块混合检索，docs/11）——
@@ -79,10 +88,10 @@ class Settings(BaseSettings):
     child_chunk_overlap: int = 50  # 子块尾部重叠：召回边界容错
     retrieval_recall_k: int = 20  # 每路各自召回条数（融合前）；融合后取 top_k
     retrieval_rrf_k: int = 60  # RRF 常数 k：越大对排名靠后项越宽容
-    # opt-in: protect two dense leaders at cutoff
+    # 可选开启：在截断处保护两条 Dense 头部结果
     retrieval_dense_head_protection_enabled: bool = False
     retrieval_budget_chars: int = 4000  # 上下文预算（字符）：父块合并的总闸门
-    retrieval_relation_expansion_enabled: bool = True  # v2 only; uses leftover context budget
+    retrieval_relation_expansion_enabled: bool = True  # 仅 v2 生效；使用剩余上下文预算
     # 查询侧标识符扩展（方案C）：查询时用 LLM 扩出候选英文标识符增强 BM25 字面召回。
     # 默认关闭；端点走独立 query_expansion_* 配置，空值回退到 deepseek_*（与问答主模型解耦）。
     retrieval_query_expansion_enabled: bool = False
@@ -118,10 +127,10 @@ class Settings(BaseSettings):
     # 零成本门控信号阈值：top-K 子块最频繁文档占比 < 此值 → 判定「文档分散」→ 澄清。
     gate_doc_concentration_threshold: float = 1.0
     gate_top_k: int = 10  # 门控信号统计所用子块条数
-    # Experimental same-page layout grouping; never changes existing documents automatically.
+    # 实验性同页版面分组；不会自动改动已有文档。
     layout_grouping_enabled: bool = False
 
-    # Isolated PDF import: all transport settings are server controlled.
+    # 隔离 PDF 导入：所有传输配置均由服务端控制。
     isolated_pdf_import_enabled: bool = False
     isolated_pdf_proto_dir: str = ""
     isolated_pdf_grpc_address: str = ""
@@ -134,13 +143,21 @@ class Settings(BaseSettings):
     pdfchain_enabled: bool = False  # 启用后 PDF 优先走 backend/pdfchain（OCR+版面+表格）
     pdfchain_json_dir: str = ""  # 预解析 JSON 落盘目录；空 = backend/data/parsed
 
-    # —— WeKnora docreader gRPC（统一多模态解析）——
+    # —— WeKnora 风格多引擎文档解析与 docreader gRPC ——
     docreader_address: str = ""
     docreader_engine: str = "auto"
     docreader_tls: bool = False
     docreader_auth_token: str = ""
     docreader_proto_dir: str = ""
     docreader_timeout: float = 1800.0
+    docreader_allow_local_fallback: bool = False
+    docreader_parser_rules: list[dict[str, Any]] = []
+    mineru_endpoint: str = ""
+    mineru_api_key: str = ""
+    mineru_server_api_key: str = ""
+    paddleocr_vl_endpoint: str = ""
+    paddleocr_vl_cloud_token: str = ""
+    pdf_force_scanned: bool = False
 
     # —— Rerank 重排服务 ——
     rerank_enabled: bool = False
@@ -151,13 +168,52 @@ class Settings(BaseSettings):
 
     # —— 知识库统一入库 / 资产 / VLM / 自动化开关 ——
     kb_asset_dir: Path = BACKEND_ROOT / "data" / "kb_assets"
-    kb_max_upload_bytes: int = Field(default=20 * 1024 * 1024, gt=0, le=50 * 1024 * 1024)
+    kb_max_upload_bytes: int = Field(default=DEFAULT_MAX_FILE_SIZE_MB * 1024 * 1024, gt=0)
     kb_vlm_enabled: bool = False
     kb_vlm_base_url: str = ""
     kb_vlm_api_key: str = ""
     kb_vlm_model: str = ""
     kb_default_graph_enabled: bool = False
     kb_default_wiki_enabled: bool = False
+
+    # —— Knowledge Graph (WeKnora 双后端：默认 MySQL；NEO4J_ENABLE=true 切换 Neo4j + APOC) ——
+    neo4j_enable: bool = False
+    neo4j_uri: str = "bolt://neo4j:7687"
+    neo4j_username: str = "neo4j"
+    neo4j_password: str = "password"
+    graph_extraction_mode: str = "single_stage"  # single_stage (WeKnora 默认) | two_stage
+    graph_extraction_unit: str = "parent_mapped"  # parent_mapped (父块抽取+子块证据回填) | child
+    graph_extraction_concurrency: int = Field(default=4, ge=1, le=32)
+    graph_extraction_max_tokens: int = Field(default=8192, ge=256, le=32768)
+    graph_extraction_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
+    # 图谱抽取独立模型配置（留空自动回退到 deepseek_*）；支持多账号 base_url + api_key 列表
+    graph_extraction_base_url: str = ""
+    graph_extraction_api_key: str = ""
+    graph_extraction_model: str = ""
+    graph_extraction_user_agent: str = ""
+    graph_extraction_extra_body: dict[str, Any] = {}
+    graph_extraction_endpoints: list[dict[str, Any]] = []
+    graph_extraction_timeout_sec: float = Field(default=60.0, gt=0, le=600)
+    graph_extraction_max_retries: int = Field(default=1, ge=0, le=5)
+    graph_extraction_cooldown_sec: float = Field(default=20.0, ge=0, le=300)
+    graph_query_entity_llm_enabled: bool = True
+
+    # —— Auto-Wiki 独立模型与并发配置（留空自动回退到 deepseek_*）——
+    wiki_base_url: str = ""
+    wiki_api_key: str = ""
+    wiki_model: str = ""
+    wiki_user_agent: str = ""
+    wiki_max_tokens: int = Field(default=4000, ge=256, le=16384)
+    wiki_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    wiki_extra_body: dict[str, Any] = {}
+    wiki_endpoints: list[dict[str, Any]] = []
+    wiki_timeout_sec: float = Field(default=60.0, gt=0, le=600)
+    wiki_max_retries: int = Field(default=1, ge=0, le=5)
+    wiki_cooldown_sec: float = Field(default=20.0, ge=0, le=300)
+    wiki_concurrency: int = Field(default=4, ge=1, le=32)
+    # 领域可扩展的 Wiki 噪音词与封面样板正则（默认保持跨行业通用）
+    wiki_noise_terms: list[str] = []
+    wiki_boilerplate_patterns: list[str] = []
 
     # —— Agent & 沙箱 ——
     agent_max_steps: int = 8
@@ -180,7 +236,7 @@ class Settings(BaseSettings):
     connector_s3_allow_private_endpoints: bool = False
     connector_schedule_enabled: bool = True
 
-    # —— MCP Server & IM Channels (Extension-3C) ——
+    # —— MCP 服务与 IM 渠道（Extension-3C） ——
     mcp_enabled: bool = False
     channels_enabled: bool = False
     channel_replay_window_sec: int = Field(default=300, ge=30, le=3600)
@@ -201,6 +257,26 @@ class Settings(BaseSettings):
     def resolve_upload_path(cls, value: Path) -> Path:
         """把相对路径锚定到 BACKEND_ROOT，绝对路径原样保留。"""
         return value if value.is_absolute() else (BACKEND_ROOT / value).resolve()
+
+    @model_validator(mode="after")
+    def sync_upload_limits(self) -> "Settings":
+        """对齐 WeKnora 单一事实源：优先 MAX_FILE_SIZE_MB，其次显式字节/旧别名，统一同步各字段。"""
+        fields_set = self.model_fields_set
+        if "max_file_size_mb" in fields_set and self.max_file_size_mb is not None:
+            resolved_mb = self.max_file_size_mb
+            self.max_upload_size = resolved_mb
+            if "kb_max_upload_bytes" not in fields_set:
+                self.kb_max_upload_bytes = resolved_mb * 1024 * 1024
+        elif "kb_max_upload_bytes" in fields_set:
+            resolved_mb = max(1, (self.kb_max_upload_bytes + 1024 * 1024 - 1) // (1024 * 1024))
+            self.max_file_size_mb = resolved_mb
+            if "max_upload_size" not in fields_set:
+                self.max_upload_size = resolved_mb
+        else:
+            resolved_mb = self.max_upload_size
+            self.max_file_size_mb = resolved_mb
+            self.kb_max_upload_bytes = resolved_mb * 1024 * 1024
+        return self
 
 
 @lru_cache

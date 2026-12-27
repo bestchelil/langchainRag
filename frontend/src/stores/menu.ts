@@ -25,7 +25,7 @@ export const useMenuStore = defineStore("menu", () => {
     try {
       sessions.value = await listChatSessions();
     } catch {
-      // keep existing list on transient errors
+      // 瞬时错误时保留现有列表
     } finally {
       loadingSessions.value = false;
     }

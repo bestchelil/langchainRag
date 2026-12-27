@@ -18,7 +18,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    """Upgrade schema."""
+    """升级表结构。"""
     op.create_table(
         "wiki_folder",
         sa.Column("id", sa.String(length=36), nullable=False),
@@ -222,7 +222,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Downgrade schema."""
+    """降级表结构。"""
     op.drop_index(op.f("ix_wiki_page_evidence_source_id"), table_name="wiki_page_evidence")
     op.drop_index(op.f("ix_wiki_page_evidence_page_id"), table_name="wiki_page_evidence")
     op.drop_index(

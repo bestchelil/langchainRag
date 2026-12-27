@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from typing import Any
 
@@ -16,9 +17,11 @@ from backend.app.services.wiki.linkify import (
 )
 from backend.db.wiki_models import WikiPage
 
+_NESTED_WIKI_LINK_RE = re.compile(r"\[\[\[[^\n]{0,80}")
+
 
 def compute_wiki_health(session: Session, *, knowledge_base_id: str) -> dict[str, Any]:
-    """检查断链、孤立页面、stale 状态页面与缺失证据页面。"""
+    """检查断链、畸形嵌套链、原始 JSON 截断页、真实孤立页面、stale 页面与缺失证据页面。"""
     pages = list(
         session.scalars(
             select(WikiPage).where(WikiPage.knowledge_base_id == knowledge_base_id)
@@ -28,24 +31,42 @@ def compute_wiki_health(session: Session, *, knowledge_base_id: str) -> dict[str
         return {
             "total_pages": 0,
             "broken_links": [],
+            "corrupted_links": [],
+            "raw_json_pages": [],
+            "short_pages": [],
             "orphan_pages": [],
             "stale_pages": [],
             "stale_evidence": [],
         }
 
     valid_slugs = {p.slug for p in pages}
+    index_slugs = {p.slug for p in pages if p.page_type == "index"}
     refs_map = load_pages_evidence_refs(session, page_ids=[p.id for p in pages])
 
     broken_links: list[dict[str, str]] = []
+    corrupted_links: list[dict[str, str]] = []
+    raw_json_pages: list[str] = []
+    short_pages: list[str] = []
     orphan_pages: list[str] = []
     stale_pages: list[str] = []
     stale_evidence: list[str] = []
 
     for p in pages:
-        for target in extract_wiki_links(p.content):
+        content = p.content or ""
+        stripped = content.lstrip()
+        if stripped.startswith("```json") or (p.summary or "").strip().startswith("```"):
+            raw_json_pages.append(p.slug)
+        if p.page_type != "index" and len(content.strip()) < 30:
+            short_pages.append(p.slug)
+        for m in _NESTED_WIKI_LINK_RE.finditer(content):
+            corrupted_links.append({"slug": p.slug, "snippet": m.group(0)})
+        for target in extract_wiki_links(content):
             if target not in valid_slugs:
                 broken_links.append({"slug": p.slug, "target": target})
-        if p.page_type != "index" and not (p.in_links or []) and not (p.out_links or []):
+        # 排除 index 总览页及无效断链，准确识别正文中无有效交叉引用的孤儿页
+        content_in = [s for s in (p.in_links or []) if s in valid_slugs and s not in index_slugs]
+        content_out = [s for s in (p.out_links or []) if s in valid_slugs and s not in index_slugs]
+        if p.page_type != "index" and not content_in and not content_out:
             orphan_pages.append(p.slug)
         if p.status == "stale":
             stale_pages.append(p.slug)
@@ -56,6 +77,9 @@ def compute_wiki_health(session: Session, *, knowledge_base_id: str) -> dict[str
     return {
         "total_pages": len(pages),
         "broken_links": broken_links,
+        "corrupted_links": corrupted_links,
+        "raw_json_pages": raw_json_pages,
+        "short_pages": short_pages,
         "orphan_pages": orphan_pages,
         "stale_pages": stale_pages,
         "stale_evidence": stale_evidence,

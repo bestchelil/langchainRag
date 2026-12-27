@@ -46,7 +46,7 @@ def test_secret_encrypt_decrypt_mask_and_merge(tmp_path: Path) -> None:
     raw = {"bearer_token": "tok_live_12345678", "headers": {"X-Api-Key": "abcd"}}
     token = encrypt_secrets(raw, settings=settings)
     assert token is not None
-    assert token.startswith("enc:v1:")
+    assert token.startswith("enc:v2:")
     assert "12345678" not in token
 
     assert decrypt_secrets(token, settings=settings) == raw

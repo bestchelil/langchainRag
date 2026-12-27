@@ -52,6 +52,12 @@ export interface DocumentCapabilities {
   size_unit?: string;
 }
 
+export interface UploadLimits {
+  max_upload_size_mb: number;
+  max_upload_size_bytes: number;
+  envelope_slack_bytes: number;
+}
+
 export interface UploadItemResult {
   filename: string;
   status: "success" | "duplicate" | "failed";
@@ -178,6 +184,63 @@ export interface UnifiedUploadResult {
   child_count: number;
   image_count: number;
   indexed_count: number;
+  job_id?: string | null;
+}
+
+// ===== 统一异步任务进度 (kb_job) =====
+export type KbJobType =
+  | "ingest"
+  | "vector_reindex"
+  | "graph_source"
+  | "graph_rebuild"
+  | "wiki_ingest";
+
+export type KbJobStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "partial_failed"
+  | "failed"
+  | "cancelled";
+
+export interface KbJobItem {
+  id: string;
+  knowledge_base_id: string;
+  source_id: string | null;
+  job_type: KbJobType | string;
+  status: KbJobStatus | string;
+  stage: string;
+  current: number;
+  total: number;
+  percent: number;
+  message: string | null;
+  metrics: {
+    filename?: string;
+    doc_index?: number;
+    doc_total?: number;
+    entities?: number;
+    relations?: number;
+    failed_chunks?: number;
+    sources_failed?: number;
+    sources_processed?: number;
+    created_pages?: number;
+    updated_pages?: number;
+    skipped_human_edited?: number;
+    failed_pages?: number;
+    indexed_count?: number;
+    generation?: number;
+    elapsed_sec?: number;
+    eta_sec?: number;
+    [key: string]: unknown;
+  };
+  error_message: string | null;
+  celery_task_id: string | null;
+  cancel_requested: boolean;
+  created_by: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 export interface KnowledgeChunkItem {
@@ -302,12 +365,59 @@ export interface WikiDiagnosticItem {
 }
 
 // ===== GraphRAG =====
+export interface GraphExtractNodeExample {
+  name: string;
+  attributes: string[];
+}
+
+export interface GraphExtractRelationExample {
+  node1: string;
+  node2: string;
+  type: string;
+}
+
 export interface GraphConfig {
   knowledge_base_id: string;
   graph_enabled: boolean;
+  extraction_mode?: "single_stage" | "two_stage";
   entity_types: string[];
   graph_hops: number;
+  graph_chunk_ratio?: number;
+  tags?: string[];
+  text?: string;
+  nodes?: GraphExtractNodeExample[];
+  relations?: GraphExtractRelationExample[];
+  custom_instructions?: string;
   available_entity_types: string[];
+  graph_backend?: "mysql" | "neo4j" | string;
+  neo4j_enabled?: boolean;
+  neo4j_available?: boolean;
+}
+
+export interface GraphTestBuildResult {
+  knowledge_base_id: string;
+  source_id: string;
+  filename: string;
+  extraction_mode?: "single_stage" | "two_stage";
+  total_chunks: number;
+  chunk_ratio: number;
+  full_build_chunks: number;
+  chunks_sampled: number;
+  chunks_processed: number;
+  chunks_declined?: number;
+  chunks_failed: number;
+  entities: Array<{
+    title: string;
+    name?: string;
+    entity_type: string;
+    description: string;
+    attributes?: string[];
+  }>;
+  relations: Array<{ source: string; target: string; description: string; strength: number }>;
+  elapsed_sec: number;
+  estimated_full_minutes: number | null;
+  kb_total_chunks: number;
+  kb_full_build_chunks: number;
 }
 
 export interface GraphEntityNode {
@@ -315,7 +425,9 @@ export interface GraphEntityNode {
   name: string;
   entity_type: string;
   description: string;
+  attributes?: string[];
   degree?: number;
+  link_count?: number;
   source_chunk_count?: number;
   source_chunk_ids?: string[];
 }
@@ -330,6 +442,35 @@ export interface GraphRelationEdge {
   weight: number;
   source_chunk_id?: string | null;
   source_chunk_ids?: string[];
+}
+
+export interface GraphSourceChunkRef {
+  chunk_id: string;
+  source_id?: string;
+  filename?: string;
+  page?: number | null;
+  sequence?: number;
+  content: string;
+}
+
+export interface GraphEntityDetailResponse {
+  entity: GraphEntityNode;
+  out_relations: Array<{
+    id: string;
+    target_entity_id: string;
+    target_name: string;
+    relation_type: string;
+    weight: number;
+  }>;
+  in_relations: Array<{
+    id: string;
+    source_entity_id: string;
+    source_name: string;
+    relation_type: string;
+    weight: number;
+  }>;
+  source_chunks: GraphSourceChunkRef[];
+  meta?: Record<string, unknown>;
 }
 
 export interface GraphTriple {
@@ -351,6 +492,30 @@ export interface GraphOverviewResponse {
   stats?: {
     total_entities: number;
     total_relations: number;
+    visible_entities?: number;
+    visible_relations?: number;
+    isolated_count?: number;
+  };
+  meta?: {
+    backend?: string;
+    mode?: string;
+    center?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface GraphEgoResponse {
+  knowledge_base_id: string;
+  entities: GraphEntityNode[];
+  relations: GraphRelationEdge[];
+  source_chunks?: GraphSourceChunkRef[];
+  meta: {
+    mode?: string;
+    center?: string;
+    backend?: string;
+    truncated?: boolean;
+    truncation_reasons?: string[];
+    [key: string]: unknown;
   };
 }
 
@@ -360,14 +525,7 @@ export interface GraphSearchResponse {
   entities: GraphEntityNode[];
   relations: GraphRelationEdge[];
   triples?: GraphTriple[];
-  source_chunks: Array<{
-    chunk_id: string;
-    source_id?: string;
-    filename?: string;
-    page?: number | null;
-    sequence?: number;
-    content: string;
-  }>;
+  source_chunks: GraphSourceChunkRef[];
   meta: Record<string, unknown>;
 }
 
@@ -432,7 +590,7 @@ export interface SyncJobItem {
   created_at: string | null;
 }
 
-// ===== MCP Server & IM Channels (Extension-3C) =====
+// ===== MCP 服务与 IM 渠道（Extension-3C） =====
 export interface McpTokenItem {
   id: string;
   name: string;

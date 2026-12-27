@@ -18,7 +18,7 @@ const emit = defineEmits<{
 <template>
   <header class="chat-header">
     <div class="chat-header-left">
-      <strong class="chat-title">{{ props.title }}</strong>
+      <h1 class="chat-title">{{ props.title }}</h1>
       <t-tag size="small" theme="primary" variant="light">
         {{ mode === "react" ? "ReAct Agent" : "RAG + Graph" }}
       </t-tag>
@@ -41,10 +41,10 @@ const emit = defineEmits<{
 
 <style scoped lang="less">
 .chat-header {
-  height: var(--app-chat-header-height, 44px);
-  padding: 0 20px;
-  border-bottom: 1px solid var(--td-component-stroke);
-  background: var(--td-bg-color-container);
+  height: var(--app-chat-header-height, 54px);
+  padding: 0 24px;
+  border-bottom: 1px solid var(--rh-hairline-strong);
+  background: var(--rh-card);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -59,7 +59,11 @@ const emit = defineEmits<{
   overflow: hidden;
 }
 .chat-title {
-  font-size: 14px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--td-text-color-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

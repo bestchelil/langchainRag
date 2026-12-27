@@ -81,7 +81,12 @@ def test_upload_with_graph_enabled_and_delete_zero_residue(
 
     cfg_resp = client.put(
         f"/api/knowledge-bases/{kb_id}/graph-config",
-        json={"graph_enabled": True, "entity_types": ["Product", "Concept"], "graph_hops": 2},
+        json={
+            "graph_enabled": True,
+            "extraction_mode": "two_stage",
+            "entity_types": ["Product", "Concept"],
+            "graph_hops": 2,
+        },
         headers=headers,
     )
     assert cfg_resp.status_code == 200
@@ -109,7 +114,8 @@ def test_upload_with_graph_enabled_and_delete_zero_residue(
     assert ov_data["relations"][0]["relation_type"] == "内置支持"
     assert "source_entity_id" in ov_data["relations"][0]
     assert "target_entity_id" in ov_data["relations"][0]
-    assert ov_data["stats"] == {"total_entities": 2, "total_relations": 1}
+    assert ov_data["stats"]["total_entities"] == 2
+    assert ov_data["stats"]["total_relations"] == 1
 
     gsearch = client.post(
         f"/api/knowledge-bases/{kb_id}/graph-search",
@@ -130,7 +136,8 @@ def test_upload_with_graph_enabled_and_delete_zero_residue(
     ov_after = client.get(f"/api/knowledge-bases/{kb_id}/graph", headers=headers).json()
     assert ov_after["entities"] == []
     assert ov_after["relations"] == []
-    assert ov_after["stats"] == {"total_entities": 0, "total_relations": 0}
+    assert ov_after["stats"]["total_entities"] == 0
+    assert ov_after["stats"]["total_relations"] == 0
     assert db_session.scalar(select(KgEntity.id).where(KgEntity.knowledge_base_id == kb_id)) is None
     assert (
         db_session.scalar(select(KgRelation.id).where(KgRelation.knowledge_base_id == kb_id))
@@ -241,7 +248,13 @@ def test_chat_api_rag_plus_graph_sse_and_message_persistence(
             }
         ])
 
-    extract_source_graph(db_session, knowledge_base_id=kb.id, source_id=src.id, invoke_fn=_invoke)
+    extract_source_graph(
+        db_session,
+        knowledge_base_id=kb.id,
+        source_id=src.id,
+        invoke_fn=_invoke,
+        extraction_mode="two_stage",
+    )
     db_session.commit()
 
     fake_llm = _StreamingFakeLLM(["答案由双轨上下文生成", "【arch.pdf · 第5页】。"])

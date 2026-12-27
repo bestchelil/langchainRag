@@ -183,7 +183,7 @@ def test_search_endpoint_hybrid_dense_sparse_and_parent_expansion(
     assert items[0]["rrf_score"] is not None
     assert "完整父块" in items[0]["parent_content"]
 
-    # mode=dense
+    # 模式=dense
     res_dense = client.get(
         f"/api/knowledge-bases/{kb_id}/search?q=GPIO48&mode=dense",
         headers=headers,

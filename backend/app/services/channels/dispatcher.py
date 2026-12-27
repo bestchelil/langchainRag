@@ -11,7 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
-from backend.app.services.channels.verifier import ReplayProtector, verify_channel_signature
+from backend.app.services.channels.verifier import (
+    RedisReplayProtector,
+    ReplayProtector,
+    get_replay_protector,
+    verify_channel_signature,
+)
 from backend.app.services.connectors.crypto import decrypt_secrets
 from backend.app.services.kb_pipeline import (
     _vector_configured,
@@ -89,10 +94,11 @@ def handle_channel_webhook(
     qa_service: KnowledgeQAService | None = None,
     client_ip: str | None = None,
     now_ts: float | None = None,
-    replay_protector: ReplayProtector | None = None,
+    replay_protector: ReplayProtector | RedisReplayProtector | None = None,
 ) -> dict[str, Any]:
     """校验平台签名并执行受控 RAG 问答回复。"""
     secrets = decrypt_secrets(channel.secrets_encrypted, settings=settings)
+    active_protector = replay_protector or get_replay_protector(settings)
     verify_channel_signature(
         platform=channel.platform,
         channel_id=channel.id,
@@ -101,7 +107,7 @@ def handle_channel_webhook(
         secrets=secrets,
         window_sec=int(getattr(settings, "channel_replay_window_sec", 300)),
         now_ts=now_ts,
-        replay_protector=replay_protector,
+        replay_protector=active_protector,
     )
 
     try:

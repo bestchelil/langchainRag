@@ -3,8 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="WeKnora · 技术文档理解与语义检索知识库平台" />
-    <title>WeKnora · 技术文档知识库</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="langchainRag · 多知识库 RAG 与知识图谱工作台" />
+    <title>langchainRag · 智能知识库平台</title>
   </head>
   <body>
     <script>
@@ -14,10 +15,10 @@
           t = window.matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light";
         }
         document.documentElement.setAttribute("theme-mode", t);
-        var bg = t === "dark" ? "#181818" : "#eee";
+        document.documentElement.style.colorScheme = t === "dark" ? "dark" : "light";
+        var bg = t === "dark" ? "#0b0b0c" : "#e7e5e1";
         document.documentElement.style.background = bg;
         document.documentElement.style.minHeight = "100%";
-        document.documentElement.style.colorScheme = t === "dark" ? "dark" : "light";
         document.body.style.background = bg;
         document.body.style.minHeight = "100%";
       })();

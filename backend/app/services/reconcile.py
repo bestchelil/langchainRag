@@ -58,6 +58,7 @@ class ReconcileReport:
             len(self.stale_sources.get("stuck_source_ids", []))
             + len(self.stale_sources.get("stuck_graph_source_ids", []))
             + len(self.stale_sources.get("stuck_sync_job_ids", []))
+            + len(self.stale_sources.get("stuck_kb_job_ids", []))
         )
         return v_issues + g_issues + a_issues + s_issues
 
@@ -470,14 +471,41 @@ def reconcile_stale_sources(
         if repair and marked_sync_jobs_count:
             session.flush()
 
+    stuck_kb_job_ids: list[str] = []
+    marked_kb_jobs_count = 0
+    if "kb_job" in existing_tables:
+        from backend.db.job_models import ACTIVE_JOB_STATUSES, KbJob
+
+        kb_job_stmt = select(KbJob).where(KbJob.status.in_(tuple(ACTIVE_JOB_STATUSES)))
+        if kb_id:
+            kb_job_stmt = kb_job_stmt.where(KbJob.knowledge_base_id == kb_id)
+        for job in session.scalars(kb_job_stmt).all():
+            updated_kb_job = _normalize_utc(job.updated_at or job.created_at)
+            if updated_kb_job is None or updated_kb_job >= cutoff:
+                continue
+            stuck_kb_job_ids.append(job.id)
+            if repair:
+                job.status = "failed"
+                job.stage = "failed"
+                job.finished_at = current_time
+                job.error_message = (
+                    f"异步任务卡死超过 {stale_minutes} 分钟，已由对账脚本收敛标记为失败"
+                )
+                job.message = job.error_message
+                marked_kb_jobs_count += 1
+        if repair and marked_kb_jobs_count:
+            session.flush()
+
     return {
         "status": "ok",
         "stale_minutes": int(stale_minutes),
         "stuck_source_ids": stuck_source_ids,
         "stuck_graph_source_ids": stuck_graph_source_ids,
         "stuck_sync_job_ids": stuck_sync_job_ids,
+        "stuck_kb_job_ids": stuck_kb_job_ids,
         "marked_failed_count": marked_failed_count,
         "marked_sync_jobs_count": marked_sync_jobs_count,
+        "marked_kb_jobs_count": marked_kb_jobs_count,
         "skipped_busy_ids": skipped_busy_ids,
     }
 

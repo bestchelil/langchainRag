@@ -5,7 +5,7 @@ import ts from 'typescript';
 import { parse, compileScript } from '@vue/compiler-sfc';
 import { createRenderer, defineComponent, h, nextTick } from 'vue';
 
-// Compile real WeKnora-aligned SFCs with Vue's in-memory renderer.
+// 使用 Vue 内存渲染器编译真实的 WeKnora 对齐 SFC 组件。
 const moduleUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 const vueUrl = import.meta.resolve('vue');
 const axiosUrl = import.meta.resolve('axios');
@@ -170,7 +170,7 @@ test('WikiBrowser enforces dirty guard on route leave and beforeunload, and mask
   };
   const pageDetail = { ...pageSummary, content: 'original content', evidence_chunks: [] };
 
-  // Mock axios adapter via global fetch/XMLHttpRequest not needed if we test API methods or intercept httpClient:
+  // 直接测试 API 方法或拦截 httpClient，无需模拟全局 fetch/XMLHttpRequest 适配器：
   const { httpClient } = await import(requestUrl);
   const origAdapter = httpClient.defaults.adapter;
   httpClient.defaults.adapter = async (cfg) => {
@@ -195,12 +195,12 @@ test('WikiBrowser enforces dirty guard on route leave and beforeunload, and mask
   });
 
   await settle();
-  // Enter edit mode
+  // 进入编辑模式
   const editBtn = by(root, (n) => n.type === 'button' && text(n).trim() === '编辑');
   click(editBtn);
   await settle();
 
-  // Modify title input
+  // 修改标题输入框
   const titleInput = by(root, (n) => n.type === 'input' && n.props.value === 'Page one');
   titleInput.props.onInput({ target: { value: 'edited title' } });
   await settle();
@@ -215,7 +215,7 @@ test('WikiBrowser enforces dirty guard on route leave and beforeunload, and mask
   confirmResult = true;
   assert.equal(globalThis.__wikiLeave(), true);
 
-  // Open diagnostics drawer and verify invalid p2 displays without leaking secret content
+  // 打开诊断抽屉并验证无效的 p2 可正常展示且不泄露密钥内容
   const diagBtn = by(root, (n) => n.type === 'button' && text(n).includes('证据诊断'));
   click(diagBtn);
   await settle();
