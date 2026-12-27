@@ -29,9 +29,9 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         """
-        生成 request_id 并注入到上下文变量中，确保在同一个请求的所有日志中都能获取到相同的 request_id
-        :param
-        call_next: 下一个中间件或最终的请求处理函数
+        生成 request_id 并注入上下文变量，确保同一请求的所有日志
+        都能获取到相同的 request_id。
+        :param call_next: 下一个中间件或最终的请求处理函数
         """
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
         token = request_id_var.set(request_id)

@@ -257,5 +257,83 @@ def test_wiki_and_query_gate_domain_generalization() -> None:
     assert "你是企业合规问答助手" in captured[0]
 
 
+def test_json_formatter_exc_info_and_unhandled_error_handler() -> None:
+    import logging
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from backend.app.errors import register_exception_handlers
+    from backend.app.logging_config import JsonFormatter
+
+    fmt = JsonFormatter()
+    try:
+        raise RuntimeError("日志异常测试")
+    except RuntimeError:
+        import sys
+
+        record = logging.LogRecord(
+            name="test",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="出错",
+            args=(),
+            exc_info=sys.exc_info(),
+        )
+    rendered = json.loads(fmt.format(record))
+    assert "RuntimeError: 日志异常测试" in rendered["exc_info"]
+
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("模拟未捕获异常")
+
+    tc = TestClient(app, raise_server_exceptions=False)
+    resp = tc.get("/boom")
+    assert resp.status_code == 500
+    assert resp.json() == {"code": 500, "message": "服务器内部错误", "data": None}
+
+
+def test_health_dependencies_degraded_and_jobs_ensure_kb(
+    client, user_factory, db_session, monkeypatch
+) -> None:
+    from fastapi import HTTPException
+
+    from backend.app.api.jobs import _ensure_kb
+    from backend.app.core import health as health_mod
+    from backend.db.models import Role
+
+    with pytest.raises(HTTPException) as exc_info:
+        _ensure_kb(db_session, "missing-kb-id")
+    assert exc_info.value.status_code == 404
+
+    _, headers = user_factory("health_dep_user", role=Role.admin)
+
+    def _boom_engine():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(health_mod, "get_engine", _boom_engine)
+    monkeypatch.setattr(
+        "backend.app.config.get_settings",
+        lambda: make_test_settings(
+            celery_broker_url="redis://127.0.0.1:1/0",
+            isolated_milvus_uri="",
+            milvus_uri="",
+        ),
+    )
+
+    resp = client.get("/health/dependencies", headers=headers)
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["status"] == "unavailable"
+    assert body["checks"]["database"] == "down"
+    assert body["checks"]["broker"] == "down"
+    assert body["checks"]["vector_store"] == "unconfigured"
+    assert body["checks"]["worker"] == "down"
+
+
 
 
