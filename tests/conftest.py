@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
+
+# 为无 backend/.env 的 CI/干净环境提供默认测试配置，避免未 monkeypatch 的 get_settings() 报错。
+os.environ.setdefault("DEEPSEEK_API_KEY", "test-deepseek-key")
+os.environ.setdefault("DATABASE_URL", "mysql+pymysql://test:test@127.0.0.1:3306/test_db")
+os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars")
 
 import pytest
 from fastapi.testclient import TestClient
